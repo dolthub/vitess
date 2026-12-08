@@ -4217,6 +4217,18 @@ var (
 			output: "create event event1 on schedule every 1 MINUTE starts CURRENT_TIMESTAMP(0) + interval 2 HOUR ends CURRENT_TIMESTAMP(0) + interval 3 HOUR enable do insert into mytable values (1)",
 		},
 		{
+			input:  "CREATE EVENT event1 ON SCHEDULE EVERY -1 MINUTE ENDS CURRENT_TIMESTAMP + INTERVAL 3 HOUR ON COMPLETION PRESERVE disable COMMENT 'new event' DO INSERT INTO mytable VALUES (1)",
+			output: "create event event1 on schedule every -1 MINUTE ends CURRENT_TIMESTAMP(0) + interval 3 HOUR on completion preserve disable comment 'new event' do insert into mytable values (1)",
+		},
+		{
+			input:  "CREATE EVENT event1 ON SCHEDULE EVERY 1 + 2 + 3 MINUTE ENDS CURRENT_TIMESTAMP + INTERVAL 3 HOUR ON COMPLETION PRESERVE disable COMMENT 'new event' DO INSERT INTO mytable VALUES (1)",
+			output: "create event event1 on schedule every 1 + 2 + 3 MINUTE ends CURRENT_TIMESTAMP(0) + interval 3 HOUR on completion preserve disable comment 'new event' do insert into mytable values (1)",
+		},
+		{
+			input:  "CREATE EVENT event1 ON SCHEDULE EVERY concat('1', '2', '3') MINUTE ENDS CURRENT_TIMESTAMP + INTERVAL 3 HOUR ON COMPLETION PRESERVE disable COMMENT 'new event' DO INSERT INTO mytable VALUES (1)",
+			output: "create event event1 on schedule every concat('1', '2', '3') MINUTE ends CURRENT_TIMESTAMP(0) + interval 3 HOUR on completion preserve disable comment 'new event' do insert into mytable values (1)",
+		},
+		{
 			input:  "CREATE EVENT e_call_myproc ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 DAY disable on slave DO CALL myproc(5, 27)",
 			output: "create event e_call_myproc on schedule at CURRENT_TIMESTAMP(0) + interval 1 DAY disable on slave do call myproc(5, 27)",
 		},
@@ -4451,6 +4463,18 @@ var (
 		},
 		{
 			input:  "alter table t auto_increment=1",
+			output: "alter table t",
+		},
+		{
+			input:  "alter table t auto_increment 5",
+			output: "alter table t",
+		},
+		{
+			input:  "alter table t auto_increment = 1.5",
+			output: "alter table t",
+		},
+		{
+			input:  "alter table t auto_increment = 0.0",
 			output: "alter table t",
 		},
 		{
@@ -6426,6 +6450,96 @@ func TestInvalid(t *testing.T) {
 			input: "select v.-1 from v",
 			err:   "syntax error",
 		},
+		// https://github.com/dolthub/dolt/issues/12684
+		{
+			input: "select abs(*)",
+			err:   "syntax error",
+		},
+		{
+			input: "select left(*, 1)",
+			err:   "syntax error",
+		},
+		{
+			input: "select coalesce(*)",
+			err:   "syntax error",
+		},
+		{
+			input: "select st_geohash(*, 0, 0)",
+			err:   "syntax error",
+		},
+		{
+			input: "select abs(t.*) from t",
+			err:   "syntax error",
+		},
+		{
+			input: "select abs(db.t.*) from t",
+			err:   "syntax error",
+		},
+		{
+			input: "select sum(*) from t",
+			err:   "syntax error",
+		},
+		{
+			input: "select group_concat(*) from t",
+			err:   "syntax error",
+		},
+		{
+			input: "select count(distinct *) from t",
+			err:   "syntax error",
+		},
+		{
+			input: "select count(t.*) from t",
+			err:   "syntax error",
+		},
+		{
+			input: "select count(distinct *) over () from t",
+			err:   "syntax error",
+		},
+		{
+			input: "select count(t.*) over () from t",
+			err:   "syntax error",
+		},
+		{
+			input: "select max(*) over () from t",
+			err:   "syntax error",
+		},
+		// https://github.com/dolthub/dolt/issues/12584
+		{
+			input: "ALTER TABLE test2 AUTO_INCREMENT = TRUE;",
+			err:   "syntax error",
+		},
+		{
+			input: "ALTER TABLE test2 AUTO_INCREMENT = FALSE;",
+			err:   "syntax error",
+		},
+		{
+			input: "ALTER TABLE test2 AUTO_INCREMENT = NULL;",
+			err:   "syntax error",
+		},
+		{
+			input: "ALTER TABLE test2 AUTO_INCREMENT = 'a';",
+			err:   "syntax error",
+		},
+		{
+			input: "ALTER TABLE test2 AUTO_INCREMENT = -1;",
+			err:   "syntax error",
+		},
+		{
+			input: "ALTER TABLE test2 AUTO_INCREMENT = -0.0;",
+			err:   "syntax error",
+		},
+		{
+			input: "ALTER TABLE test2 AUTO_INCREMENT = -1.5;",
+			err:   "syntax error",
+		},
+		{
+			input: "ALTER TABLE test2 AUTO_INCREMENT = -0;",
+			err:   "syntax error",
+		},
+		{
+			input: "ALTER TABLE test2 AUTO_INCREMENT = 0x10;",
+			err:   "syntax error",
+		},
 	}
 
 	for _, tcase := range invalidSQL {
@@ -7514,6 +7628,25 @@ func TestSubStr(t *testing.T) {
 		input:                      "select substring(a from 1  for   6) from t",
 		output:                     "select substr(a, 1, 6) from t",
 		useSelectExpressionLiteral: true,
+	}, {
+		input:  "select substring(a from 2) from t",
+		output: "select substr(a, 2) from t",
+	}, {
+		input:  "select substr(a from 2) from t",
+		output: "select substr(a, 2) from t",
+	}, {
+		input:                      "select substring(a from 2) from t",
+		output:                     "select substr(a, 2) from t",
+		useSelectExpressionLiteral: true,
+	}, {
+		input:  `select substring("foo" from 2) from t`,
+		output: `select substr('foo', 2) from t`,
+	}, {
+		input:  `select substr('foo' from 2) from t`,
+		output: `select substr('foo', 2) from t`,
+	}, {
+		input:  `select substr(substr("foo" from 2), 1) from t`,
+		output: `select substr(substr('foo', 2), 1) from t`,
 	}, {
 		input:  `select substr("foo" from 1 for 2) from t`,
 		output: `select substr('foo', 1, 2) from t`,

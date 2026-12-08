@@ -142,6 +142,20 @@ func TestInsertOnDupWhereFormatAndWalk(t *testing.T) {
 	require.True(t, visitedPredicate)
 }
 
+func TestInsertTableAliasFormat(t *testing.T) {
+	insert := &Insert{
+		Action:     InsertStr,
+		Table:      TableName{Name: NewTableIdent("t")},
+		TableAlias: NewTableIdent("x"),
+		Columns:    Columns{NewColIdent("id")},
+		Rows: &AliasedValues{Values: Values{
+			ValTuple{NewIntVal([]byte("1"))},
+		}},
+	}
+
+	require.Equal(t, "insert into t as x(id) values (1)", String(insert))
+}
+
 func TestInputExpressionInExplain(t *testing.T) {
 	stmt, err := Parse("explain select (select 1)")
 	require.NoError(t, err)
@@ -1100,6 +1114,40 @@ func TestWindowErrors(t *testing.T) {
 		t.Run(tt.input, func(t *testing.T) {
 			_, err := Parse(tt.input)
 			require.Error(t, err)
+		})
+	}
+}
+
+func TestFormatFrameExclusion(t *testing.T) {
+	extent := &FrameExtent{
+		Start: &FrameBound{Type: UnboundedPreceding},
+		End:   &FrameBound{Type: UnboundedFollowing},
+	}
+	testcases := []struct {
+		frame  *Frame
+		output string
+	}{
+		{
+			frame:  &Frame{Unit: RowsUnit, Extent: extent},
+			output: "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING",
+		},
+		{
+			frame:  &Frame{Unit: RowsUnit, Extent: extent, Exclusion: ExcludeCurrentRow},
+			output: "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW",
+		},
+		{
+			frame:  &Frame{Unit: RangeUnit, Extent: extent, Exclusion: ExcludeGroup},
+			output: "RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE GROUP",
+		},
+		{
+			frame:  &Frame{Unit: RangeUnit, Extent: extent, Exclusion: ExcludeTies},
+			output: "RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES",
+		},
+	}
+
+	for _, tt := range testcases {
+		t.Run(tt.output, func(t *testing.T) {
+			require.Equal(t, tt.output, String(tt.frame))
 		})
 	}
 }

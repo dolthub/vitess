@@ -200,6 +200,11 @@ type Conn struct {
 	cs *cursorState
 }
 
+type cursorBatch struct {
+	result      *sqltypes.Result
+	statusFlags uint16
+}
+
 type cursorState struct {
 	stmtID uint32
 
@@ -212,8 +217,13 @@ type cursorState struct {
 	// This allows us to detect EOF and correctly return CursorExhausted.
 	pending *sqltypes.Result
 
+	// statusFlags is the handler's c.StatusFlags as of the last batch received.
+	// The handler goroutine may write c.StatusFlags while the cursor is open, so
+	// the command loop reads this snapshot instead.
+	statusFlags uint16
+
 	// The channel on which the running query is sending batched results.
-	next chan *sqltypes.Result
+	next chan cursorBatch
 
 	// The channel on which the running query will return its final error
 	// status, either `nil` or an error.
@@ -385,6 +395,36 @@ type readLease struct {
 	// before the watcher's deadline reset, which the watcher performs only after
 	// re-acquiring mu (see WaitForClientActivity).
 	interrupt func()
+	// cursorOpen is true while a server-side cursor is open. The cursor's query
+	// is still executing while the command loop reads the client's fetches, so
+	// the command loop owns the read side and the watcher must not Peek. Unlike
+	// held, it does not block acquire().
+	cursorOpen bool
+}
+
+// markCursorOpen keeps the client-activity watcher out of the read side until
+// markCursorClosed. A watcher already parked in Peek is preempted as acquire()
+// does it, and returns once its query ends.
+func (l *readLease) markCursorOpen() {
+	l.mu.Lock()
+	l.cursorOpen = true
+	var ack chan struct{}
+	if l.preempt != nil {
+		ack = l.yielded
+		l.interrupt()
+		close(l.preempt)
+		l.preempt = nil
+	}
+	l.mu.Unlock()
+	if ack != nil {
+		<-ack
+	}
+}
+
+func (l *readLease) markCursorClosed() {
+	l.mu.Lock()
+	l.cursorOpen = false
+	l.mu.Unlock()
 }
 
 // acquire takes exclusive ownership of the read side for a handler-initiated
@@ -455,6 +495,10 @@ func (l *readLease) release() {
 // the watch for the duration of the handler read rather than racing it or
 // mistaking the file bytes for a disconnect.
 //
+// A server-side cursor is the other exception: its query keeps executing while
+// the command loop reads the client's COM_STMT_FETCH packets. While a cursor is
+// open this function does not watch, and returns nil once ctx is cancelled.
+//
 // WaitForClientActivity does not consume any bytes: if the client did send
 // data, it remains buffered for the next command read. It must only be called
 // when no other goroutine is reading from the connection (apart from a
@@ -489,6 +533,14 @@ func (c *Conn) WaitForClientActivity(ctx context.Context) error {
 				return nil
 			}
 			continue
+		}
+		if c.readLease.cursorOpen {
+			// Resuming the watch when the cursor closes is never needed: the cursor's
+			// own query has ended by then, and any other watcher still alive belongs
+			// to a query that overlapped the cursor and must not touch the reader.
+			c.readLease.mu.Unlock()
+			<-ctx.Done()
+			return nil
 		}
 		c.readLease.preempt = preempt
 		c.readLease.yielded = yielded
@@ -1607,31 +1659,34 @@ func (c *Conn) handleNextCommand(ctx context.Context, handler Handler) error {
 			c.cs.pending.Rows = nextRows
 			numRows -= toSend
 			if len(c.cs.pending.Rows) == 0 {
-				var ok bool
-				c.cs.pending, ok = <-c.cs.next
+				batch, ok := <-c.cs.next
+				c.cs.pending, c.cs.statusFlags = batch.result, batch.statusFlags
 				if !ok {
 					// Query has terminated. Check for an error.
 					err := <-c.cs.done
-					c.cs = nil
+					c.closeCursor()
 					if err != nil {
-						// We can't send an error in the middle of a stream.
-						// All we can do is abort the send, which will cause a 2013.
-						log.Errorf("Error in the middle of a stream to %s: %v", c, err)
-						return err
+						if werr := c.writeErrorPacketFromError(err); werr != nil {
+							log.Errorf("Error writing query error to %s: %v", c, werr)
+							return werr
+						}
+						return c.flush(ctx)
 					}
 				}
 			}
 		}
 
-		if c.cs == nil {
-			c.StatusFlags |= uint16(ServerCursorLastRowSent)
+		// Matches MySQL's Materialized_cursor::fetch; clients decide whether to keep
+		// fetching from these two bits.
+		var status uint16
+		if c.cs != nil {
+			status = c.cs.statusFlags | uint16(ServerCursorExists)
+		} else {
+			status = c.StatusFlags | uint16(ServerCursorLastRowSent)
 		}
-		if err := c.writeEndResult(false, 0, 0, handler.WarningCount(c)); err != nil {
+		if err := c.writeEndResultWithStatus(false, status, 0, 0, handler.WarningCount(c)); err != nil {
 			log.Errorf("Error writing result to %s: %v", c, err)
 			return err
-		}
-		if c.cs == nil {
-			c.StatusFlags &= ^uint16(ServerCursorLastRowSent)
 		}
 		if err := c.flush(ctx); err != nil {
 			log.Errorf("Conn %v: Flush() failed: %v", c.ID(), err)
@@ -1760,7 +1815,12 @@ func (c *Conn) discardCursor() {
 		case <-c.cs.done:
 		}
 	}
+	c.closeCursor()
+}
+
+func (c *Conn) closeCursor() {
 	c.cs = nil
+	c.readLease.markCursorClosed()
 }
 
 // formatID returns a quoted identifier from the one given. Adapted from ast.go
@@ -1779,23 +1839,28 @@ func formatID(original string) string {
 	return sb.String()
 }
 
+// execQuery dispatches a text |query| on |c| to |handler| and writes the
+// resulting columns, rows, OK_Packet, or ERR_Packet back to the client.
+//
+// |ctx| bounds query execution lifetime. When |multiStatements| is true, it
+// calls handler.ComMultiQuery and returns any unexecuted trailing SQL so the
+// command loop can run the next statement, or returns an empty remainder when a
+// streamed error aborts the batch.
 func (c *Conn) execQuery(ctx context.Context, query string, handler Handler, multiStatements bool) (string, error) {
 	defer trace.StartRegion(ctx, "query").End()
 
 	fieldSent := false
 	// sendFinished is set if the response should just be an OK packet.
 	sendFinished := false
+	// Track socket write failures separately because handler may wrap or replace
+	// callback errors before returning to execQuery.
+	var writeErr error
 
-	resultsCB := func(qr *sqltypes.Result, more bool) error {
+	writeResult := func(qr *sqltypes.Result, more bool) error {
 		flag := c.StatusFlags
 		if more {
 			flag |= ServerMoreResultsExists
 		}
-		if sendFinished {
-			// Failsafe: Unreachable if server is well-behaved.
-			return io.EOF
-		}
-
 		if !fieldSent {
 			fieldSent = true
 
@@ -1810,9 +1875,8 @@ func (c *Conn) execQuery(ctx context.Context, query string, handler Handler, mul
 				// struct here since clients expect it.
 				if qr.Info != "" {
 					return c.writeOKPacketWithInfo(qr.RowsAffected, qr.InsertID, flag, handler.WarningCount(c), qr.Info)
-				} else {
-					return c.writeOKPacket(qr.RowsAffected, qr.InsertID, flag, handler.WarningCount(c))
 				}
+				return c.writeOKPacket(qr.RowsAffected, qr.InsertID, flag, handler.WarningCount(c))
 			}
 			if err := c.writeFields(qr); err != nil {
 				return err
@@ -1820,6 +1884,14 @@ func (c *Conn) execQuery(ctx context.Context, query string, handler Handler, mul
 		}
 
 		return c.writeRows(qr)
+	}
+	resultsCB := func(qr *sqltypes.Result, more bool) error {
+		if sendFinished {
+			// Failsafe: Unreachable if server is well-behaved.
+			return io.EOF
+		}
+		writeErr = writeResult(qr, more)
+		return writeErr
 	}
 
 	var err error
@@ -1831,55 +1903,36 @@ func (c *Conn) execQuery(ctx context.Context, query string, handler Handler, mul
 		err = handler.ComQuery(ctx, c, query, resultsCB)
 	}
 
-	// If no field was sent, we expect an error.
-	if !fieldSent {
-		// This is just a failsafe. Should never happen.
-		if err == nil || err == io.EOF {
-			err = NewSQLErrorFromError(errors.New("unexpected: query ended with no results and no error"))
-		}
-		if werr := c.writeErrorPacketFromError(err); werr != nil {
-			// If we can't even write the error, we're done.
-			log.Errorf("Error writing query error to %s: %v", c, werr)
-			return "", werr
-		}
-	} else {
-		if err != nil {
-			// We can't send an error in the middle of a stream.
-			// All we can do is abort the send, which will cause a 2013.
-			log.Errorf("Error in the middle of a stream to %s: %v", c, err)
-			return "", err
-		}
-
-		// Send the end packet only sendFinished is false (results were streamed).
-		// In this case the affectedRows and lastInsertID are always 0 since it
-		// was a read operation.
-		if !sendFinished {
-			more := remainder != ""
-			if err := c.writeEndResult(more, 0, 0, handler.WarningCount(c)); err != nil {
-				log.Errorf("Error writing result to %s: %v", c, err)
-				return "", err
-			}
-		}
+	aborted, endErr := c.writeQueryResultEnd(err, writeErr, fieldSent, sendFinished, remainder != "", handler.WarningCount(c))
+	if endErr != nil {
+		return "", endErr
+	}
+	if aborted {
+		return "", nil
 	}
 
 	return remainder, nil
 }
 
-// execPrepareStatement runs the query identified by the statement ID, and writes the expected packets to the connection
-// If the client requests that a cursor be opened, we should only write the fields, and wait for subsequent fetch
-// requests to write the rows from the result set.
+// execPrepareStatement runs a previously prepared statement on |c| via |handler|
+// so clients receive either immediate binary results or a server-side cursor.
+//
+// |stmtID| identifies the prepared statement metadata stored in PrepareData
+// during COM_STMT_PREPARE. When |cursorType| is NoCursor or
+// ParameterCountAvailable, all binary rows stream in this response. For any
+// other cursor flag, execution runs in a background goroutine so this call
+// writes only column metadata now and stages batches for COM_STMT_FETCH.
+// |ctx| bounds query execution lifetime and cancellation.
 func (c *Conn) execPrepareStatement(ctx context.Context, stmtID uint32, cursorType byte, handler Handler) error {
 	prepare := c.PrepareData[stmtID]
 	if cursorType == NoCursor || cursorType == ParameterCountAvailable {
 		fieldSent := false
 		sendFinished := false // sendFinished is set if the response should just be an OK packet.
+		// Track socket write failures separately because handler may wrap or
+		// replace callback errors before returning.
+		var writeErr error
 
-		err := handler.ComStmtExecute(ctx, c, prepare, func(qr *sqltypes.Result) error {
-			if sendFinished {
-				// Failsafe: Unreachable if server is well-behaved.
-				return io.EOF
-			}
-
+		writeResult := func(qr *sqltypes.Result) error {
 			if !fieldSent {
 				fieldSent = true
 				if len(qr.Fields) == 0 {
@@ -1892,42 +1945,30 @@ func (c *Conn) execPrepareStatement(ctx context.Context, stmtID uint32, cursorTy
 				}
 			}
 			return c.writeBinaryRows(qr)
+		}
+		err := handler.ComStmtExecute(ctx, c, prepare, func(qr *sqltypes.Result) error {
+			if sendFinished {
+				// Failsafe: Unreachable if server is well-behaved.
+				return io.EOF
+			}
+			writeErr = writeResult(qr)
+			return writeErr
 		})
 
-		// If no field was sent, we expect an error.
-		if !fieldSent {
-			// This is just a failsafe. Should never happen.
-			if err == nil || err == io.EOF {
-				err = NewSQLErrorFromError(errors.New("unexpected: query ended with no results and no error"))
-			}
-			if werr := c.writeErrorPacketFromError(err); werr != nil {
-				// If we can't even write the error, we're done.
-				log.Errorf("Error writing query error to %s: %v", c, werr)
-				return werr
-			}
-		} else {
-			// We can't send an error in the middle of a stream.
-			// All we can do is abort the send, which will cause a 2013.
-			if err != nil {
-				log.Errorf("Error in the middle of a stream to %s: %v", c, err)
-				return err
-			}
-
-			// Send the end packet only if sendFinished is false (results were streamed).
-			// In this case the affectedRows and lastInsertID are always 0 since it
-			// was a read operation.
-			if !sendFinished {
-				if werr := c.writeEndResult(false, 0, 0, handler.WarningCount(c)); werr != nil {
-					log.Errorf("Error writing result to %s: %v", c, werr)
-					return werr
-				}
-			}
-		}
-
-		return nil
+		_, endErr := c.writeQueryResultEnd(err, writeErr, fieldSent, sendFinished, false, handler.WarningCount(c))
+		return endErr
 	}
-	next := make(chan *sqltypes.Result)
+	next := make(chan cursorBatch)
 	done, quit := make(chan error), make(chan error)
+
+	// Taken before the handler starts so its client-activity watcher never Peeks
+	// while the command loop reads this cursor's fetches.
+	c.readLease.markCursorOpen()
+	defer func() {
+		if c.cs == nil {
+			c.readLease.markCursorClosed()
+		}
+	}()
 
 	go func() {
 		var err error
@@ -1944,7 +1985,7 @@ func (c *Conn) execPrepareStatement(ctx context.Context, stmtID uint32, cursorTy
 			// block until query results are sent or receive signal to quit
 			var qerr error
 			select {
-			case next <- qr:
+			case next <- cursorBatch{result: qr, statusFlags: c.StatusFlags}:
 			case qerr = <-quit:
 			}
 			return qerr
@@ -1952,7 +1993,8 @@ func (c *Conn) execPrepareStatement(ctx context.Context, stmtID uint32, cursorTy
 	}()
 
 	// Immediately receive the very first query result to write the fields
-	qr, ok := <-next
+	batch, ok := <-next
+	qr := batch.result
 	if !ok {
 		<-done
 		if werr := c.writeErrorPacket(ERUnknownError, SSUnknownSQLState, "unknown error: %v", "missing result set"); werr != nil {
@@ -1968,7 +2010,6 @@ func (c *Conn) execPrepareStatement(ctx context.Context, stmtID uint32, cursorTy
 		return c.writeOKPacket(qr.RowsAffected, qr.InsertID, c.StatusFlags, 0)
 	}
 	// Open the cursor and write the fields.
-	c.StatusFlags |= uint16(ServerCursorExists)
 	if err := c.writeFieldsWithoutEOF(qr); err != nil {
 		log.Errorf("Error writing fields to %s: %v", c, err)
 		return err
@@ -1976,21 +2017,59 @@ func (c *Conn) execPrepareStatement(ctx context.Context, stmtID uint32, cursorTy
 	// TODO: Look into whether accessing WarningCount
 	// here after passing `c` to ComStmtExecute in the
 	// goroutine above races.
-	if werr := c.writeEndResult(false, 0, 0, handler.WarningCount(c)); werr != nil {
+	if werr := c.writeEndResultWithStatus(false, batch.statusFlags|uint16(ServerCursorExists), 0, 0, handler.WarningCount(c)); werr != nil {
 		log.Errorf("Error writing result to %s: %v", c, werr)
 		return werr
 	}
-	// After writing the EOF_Packet/OK_Packet above, we
-	// have told the client the cursor is open.
-	c.StatusFlags &= ^uint16(ServerCursorExists)
 	c.cs = &cursorState{
-		stmtID:  stmtID,
-		next:    next,
-		done:    done,
-		quit:    quit,
-		pending: qr,
+		stmtID:      stmtID,
+		statusFlags: batch.statusFlags,
+		next:        next,
+		done:        done,
+		quit:        quit,
+		pending:     qr,
 	}
 	return nil
+}
+
+// writeQueryResultEnd writes the closing packet for a query or prepared
+// statement response and reports whether a query error aborted multi-statement
+// processing.
+//
+// Transport failures (|writeErr| non-nil) and errors after an OK_Packet
+// (|sendFinished| and |err| non-nil) return the error to close the connection.
+// Otherwise, missing metadata (|fieldSent| false) or a non-nil |err| delegates
+// to writeErrorPacketFromError per [Text Resultset] (synthesizing an error if
+// needed) so the session stays usable.
+//
+// When streaming succeeded and |sendFinished| is false, writeEndResult emits
+// the trailing packet with |more| and |warnings|.
+//
+// [Text Resultset]: https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_com_query_response_text_resultset.html
+func (c *Conn) writeQueryResultEnd(err, writeErr error, fieldSent, sendFinished, more bool, warnings uint16) (bool, error) {
+	if writeErr != nil {
+		return false, writeErr
+	}
+	if sendFinished && err != nil {
+		return false, err
+	}
+	if !fieldSent || err != nil {
+		if !fieldSent && (err == nil || errors.Is(err, io.EOF)) {
+			err = NewSQLErrorFromError(errors.New("unexpected: query ended with no results and no error"))
+		}
+		if werr := c.writeErrorPacketFromError(err); werr != nil {
+			log.Errorf("Error writing query error to %s: %v", c, werr)
+			return false, werr
+		}
+		return true, nil
+	}
+	if !sendFinished {
+		if werr := c.writeEndResult(more, 0, 0, warnings); werr != nil {
+			log.Errorf("Error writing result to %s: %v", c, werr)
+			return false, werr
+		}
+	}
+	return false, nil
 }
 
 //

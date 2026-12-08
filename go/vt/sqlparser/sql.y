@@ -2736,7 +2736,7 @@ event_schedule:
   {
     $$ = &EventScheduleSpec{At: &EventScheduleTimeSpec{EventTimestamp: tryCastExpr($2), EventIntervals: $3.([]IntervalExpr)}}
   }
-| EVERY value non_microsecond_time_unit event_starts_opt event_ends_opt
+| EVERY expression non_microsecond_time_unit event_starts_opt event_ends_opt
   {
     $$ = &EventScheduleSpec{EveryInterval: IntervalExpr{Expr: tryCastExpr($2), Unit: string($3)}, Starts: $4.(*EventScheduleTimeSpec), Ends: $5.(*EventScheduleTimeSpec)}
   }
@@ -6256,9 +6256,13 @@ alter_table_options:
   {
     $$ = &DDL{Action: AlterStr}
   }
-| AUTO_INCREMENT equal_opt expression
+| AUTO_INCREMENT equal_opt INTEGRAL
   {
-    $$ = &DDL{Action: AlterStr, AutoIncSpec: &AutoIncSpec{Value: tryCastExpr($3)}}
+    $$ = &DDL{Action: AlterStr, AutoIncSpec: &AutoIncSpec{Value: NewIntVal($3)}}
+  }
+| AUTO_INCREMENT equal_opt FLOAT
+  {
+    $$ = &DDL{Action: AlterStr, AutoIncSpec: &AutoIncSpec{Value: NewFloatVal($3)}}
   }
 | AVG_ROW_LENGTH equal_opt table_opt_value
   {
@@ -8109,23 +8113,14 @@ select_expression_list:
     $$ = append($$.(SelectExprs), $4.(SelectExpr))
   }
 
-// argument_expression is identical to select_expression except aliases are not allowed
+// argument_expression matches a single function argument expression. It
+// excludes '*' and qualified table wildcards so invalid wildcard arguments
+// fail as syntax errors during parsing, leaving unqualified COUNT(*) to its
+// own rule.
 argument_expression:
-  '*'
-  {
-    $$ = &StarExpr{}
-  }
-| expression
+  expression
   {
     $$ = &AliasedExpr{Expr: tryCastExpr($1)}
-  }
-| table_id '.' '*'
-  {
-    $$ = &StarExpr{TableName: TableName{Name: $1.(TableIdent)}}
-  }
-| table_id '.' reserved_table_id '.' '*'
-  {
-    $$ = &StarExpr{TableName: TableName{DbQualifier: $1.(TableIdent), Name: $3.(TableIdent)}}
   }
 
 select_expression:
@@ -9384,6 +9379,10 @@ function_call_aggregate_with_window:
   {
     $$ = &FuncExpr{Name: NewColIdent(string($1)), Exprs: $3.(SelectExprs), Over: $5.(*Over)}
   }
+| COUNT openb '*' closeb over_opt
+  {
+    $$ = &FuncExpr{Name: NewColIdent(string($1)), Exprs: SelectExprs{&StarExpr{}}, Over: $5.(*Over)}
+  }
 | COUNT openb distinct_opt argument_expression_list closeb over_opt
   {
     $$ = &FuncExpr{Name: NewColIdent(string($1)), Exprs: $4.(SelectExprs), Distinct: $3.(string) == DistinctStr, Over: $6.(*Over)}
@@ -9541,6 +9540,22 @@ function_call_keyword:
 | INSERT openb argument_expression_list closeb
   {
     $$ = &FuncExpr{Name: NewColIdent(string($1)), Exprs: $3.(SelectExprs)}
+  }
+| SUBSTR openb column_name FROM value_expression closeb
+  {
+    $$ = &SubstrExpr{Name: $3.(*ColName), From: tryCastExpr($5)}
+  }
+| SUBSTRING openb column_name FROM value_expression closeb
+  {
+    $$ = &SubstrExpr{Name: $3.(*ColName), From: tryCastExpr($5)}
+  }
+| SUBSTR openb STRING FROM value_expression closeb
+  {
+    $$ = &SubstrExpr{StrVal: NewStrVal($3), From: tryCastExpr($5)}
+  }
+| SUBSTRING openb STRING FROM value_expression closeb
+  {
+    $$ = &SubstrExpr{StrVal: NewStrVal($3), From: tryCastExpr($5)}
   }
 | SUBSTR openb column_name FROM value_expression FOR value_expression closeb
   {
