@@ -496,6 +496,15 @@ func (tkn *Tokenizer) scanIdentifier(firstByte byte, isDbSystemVariable bool) (i
 				tkn.digestToken(token, val)
 				return FOR, buffer.Bytes()
 			}
+		case WITH:
+			// WITH ROLLUP is one token, as in MySQL's lexer, so it can't be confused with a view's WITH CHECK OPTION
+			// or a WITH clause after a GROUP BY list.
+			token, val := tkn.Scan()
+			if token == ROLLUP {
+				return WITH_ROLLUP, append(buffer.Bytes(), append([]byte{' '}, val...)...)
+			}
+			tkn.digestToken(token, val)
+			return WITH, buffer.Bytes()
 		case NOT:
 			token, val := tkn.Scan()
 			switch token {

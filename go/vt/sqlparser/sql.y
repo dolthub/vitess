@@ -96,6 +96,7 @@ func tryCastStatement(v interface{}) Statement {
 // Special tokens
 %token <bytes> FOR_SYSTEM_TIME
 %token <bytes> FOR_VERSION
+%token <bytes> WITH_ROLLUP
 
 %left <bytes> EXCEPT
 %left <bytes> UNION
@@ -305,7 +306,7 @@ func tryCastStatement(v interface{}) Statement {
 %token <bytes> READ_WRITE RLIKE
 %token <bytes> SENSITIVE SPECIFIC SQL_BIG_RESULT SQL_SMALL_RESULT
 
-%token <bytes> UNUSED DESCRIPTION LATERAL MEMBER RECURSIVE
+%token <bytes> UNUSED DESCRIPTION LATERAL MEMBER RECURSIVE ROLLUP
 %token <bytes> BUCKETS CLONE COMPONENT DEFINITION ENFORCED NOT_ENFORCED EXCLUDE FOLLOWING GEOMCOLLECTION GET_MASTER_PUBLIC_KEY HISTOGRAM HISTORY
 %token <bytes> INACTIVE INVISIBLE MASTER_COMPRESSION_ALGORITHMS MASTER_PUBLIC_KEY_PATH MASTER_TLS_CIPHERSUITES MASTER_ZSTD_COMPRESSION_LEVEL
 %token <bytes> NESTED NETWORK_NAMESPACE NOWAIT NULLS OJ OLD ORDINALITY ORGANIZATION OTHERS PERSIST PERSIST_ONLY PRECEDING PRIVILEGE_CHECKS_USER PROCESS
@@ -834,7 +835,8 @@ base_select_no_cte:
 	Into: $5.(*Into),
 	From: SetAuthType($6.(TableExprs), AuthType_SELECT, true).(TableExprs),
 	Where: NewWhere(WhereStr, tryCastExpr($7)),
-	GroupBy: GroupBy($8.(Exprs)),
+	GroupBy: GroupBy($8.(*groupByClause).exprs),
+	GroupByRollup: $8.(*groupByClause).rollup,
 	Having: NewWhere(HavingStr, tryCastExpr($9)),
 	Window: $10.(Window),
     }
@@ -10252,11 +10254,15 @@ num_val:
 
 group_by_opt:
   {
-    $$ = Exprs(nil)
+    $$ = &groupByClause{}
   }
 | GROUP BY group_by_list
   {
-    $$ = $3.(Exprs)
+    $$ = &groupByClause{exprs: $3.(Exprs)}
+  }
+| GROUP BY group_by_list WITH_ROLLUP
+  {
+    $$ = &groupByClause{exprs: $3.(Exprs), rollup: true}
   }
 
 group_by_list:
@@ -11883,6 +11889,7 @@ non_reserved_keyword:
 | REUSE
 | ROLE
 | ROLLBACK
+| ROLLUP
 | ROUTINE
 | ROW_FORMAT
 | SAVEPOINT

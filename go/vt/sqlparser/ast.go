@@ -589,19 +589,21 @@ func newLock(lock interface{}) *Lock {
 
 // Select represents a SELECT statement.
 type Select struct {
-	Into        *Into
-	With        *With
-	Limit       *Limit
-	Having      *Where
-	Where       *Where
-	Lock        *Lock
-	GroupBy     GroupBy
-	Comments    Comments
-	Window      Window
-	OrderBy     OrderBy
-	SelectExprs SelectExprs
-	From        TableExprs
-	QueryOpts   QueryOpts
+	Into    *Into
+	With    *With
+	Limit   *Limit
+	Having  *Where
+	Where   *Where
+	Lock    *Lock
+	GroupBy GroupBy
+	// GroupByRollup is true for GROUP BY ... WITH ROLLUP
+	GroupByRollup bool
+	Comments      Comments
+	Window        Window
+	OrderBy       OrderBy
+	SelectExprs   SelectExprs
+	From          TableExprs
+	QueryOpts     QueryOpts
 }
 
 // Select.QueryOpts
@@ -678,8 +680,12 @@ func (node *Select) Format(buf *TrackedBuffer) {
 	if node.Lock != nil {
 		lockStr = node.Lock.Type
 	}
-	buf.Myprintf("%v%v%v%v%v%v%s%v",
-		node.Where, node.GroupBy, node.Having, node.Window,
+	rollupStr := ""
+	if node.GroupByRollup && len(node.GroupBy) > 0 {
+		rollupStr = " with rollup"
+	}
+	buf.Myprintf("%v%v%s%v%v%v%v%s%v",
+		node.Where, node.GroupBy, rollupStr, node.Having, node.Window,
 		node.OrderBy, node.Limit, lockStr, node.Into)
 }
 
@@ -7169,6 +7175,12 @@ func (node *When) walkSubtree(visit Visit) error {
 
 // GroupBy represents a GROUP BY clause.
 type GroupBy []Expr
+
+// groupByClause carries a GROUP BY list and its WITH ROLLUP modifier from the grammar to the Select it belongs to.
+type groupByClause struct {
+	exprs  Exprs
+	rollup bool
+}
 
 // Format formats the node.
 func (node GroupBy) Format(buf *TrackedBuffer) {

@@ -533,6 +533,7 @@ var keywords = map[string]int{
 	"role":                          ROLE,
 	"role_admin":                    ROLE_ADMIN,
 	"rollback":                      ROLLBACK,
+	"rollup":                        ROLLUP,
 	"routine":                       ROUTINE,
 	"row":                           ROW,
 	"row_format":                    ROW_FORMAT,
