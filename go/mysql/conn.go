@@ -2189,8 +2189,18 @@ func (c *Conn) TLSEnabled() bool {
 	return c.Capabilities&CapabilityClientSSL > 0
 }
 
-// IsUnixSocket returns true if this connection is over a Unix socket.
+// IsUnixSocket returns true if this connection is over a Unix socket. It checks the connection's local address
+// rather than only the listener type, so that it also works when the listener accepts both TCP and Unix socket
+// connections (as go-mysql-server's listener does).
 func (c *Conn) IsUnixSocket() bool {
+	if c.Conn != nil {
+		if addr := c.Conn.LocalAddr(); addr != nil && addr.Network() == "unix" {
+			return true
+		}
+	}
+	if c.listener == nil {
+		return false
+	}
 	_, ok := c.listener.listener.(*net.UnixListener)
 	return ok
 }
