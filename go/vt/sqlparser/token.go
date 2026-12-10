@@ -795,7 +795,7 @@ func (tkn *Tokenizer) scanCommentType2WithPrefix(prefix string) (int, []byte) {
 // Handles MySQL (/*!) with 5-digit versions and MariaDB (/*M!) with 5 or 6-digit versions.
 func (tkn *Tokenizer) scanExecutableComment(prefix string) (int, []byte) {
 	buffer := &bytes2.Buffer{}
-	buffer.WriteString(prefix)
+	_, _ = buffer.WriteString(prefix)
 	tkn.next()
 
 	for {
@@ -811,56 +811,46 @@ func (tkn *Tokenizer) scanExecutableComment(prefix string) (int, []byte) {
 		if tkn.lastChar == eofChar {
 			return LEX_ERROR, buffer.Bytes()
 		}
-
 		tkn.consumeNext(buffer)
 	}
 
-	commentStr := buffer.String()
-	prefixLen := len(prefix)
-	suffixLen := 2
-	sql := commentStr[prefixLen : len(commentStr)-suffixLen]
+	comment := buffer.Bytes()
+	sql := comment[len(prefix) : len(comment)-SpecialCommentSuffixLength]
 
-	innerSQL := sql
-	digitCount := 0
-
-	for i, c := range sql {
-		if unicode.IsDigit(c) {
-			digitCount++
-		} else {
-			break
-		}
-		if i >= 5 {
-			break
-		}
+	// Extract version number
+	idx := bytes.IndexFunc(sql, func(r rune) bool {
+		return !unicode.IsDigit(r)
+	})
+	// |sql| consists entirely of numbers, so there is no query to execute
+	if idx == -1 {
+		return COMMENT, comment
+	}
+	// Invalid/Skipped version numbers are treated as comments
+	if idx != 0 && (idx < MinVersionLength || idx > MaxVersionLength) {
+		return COMMENT, comment
+	}
+	if prefix == MariaDBSpecificCommentPrefix && string(sql[:idx]) == MariaDBSkipVersion {
+		return COMMENT, comment
 	}
 
-	var versionDigits int
-	if prefix == "/*M!" && digitCount >= 6 && len(sql) > 6 && unicode.IsSpace(rune(sql[6])) {
-		versionDigits = 6
-	} else if digitCount >= 5 {
-		versionDigits = 5
-	} else if digitCount > 0 && digitCount < 5 {
-		return COMMENT, buffer.Bytes()
-	} else {
-		// TODO: MySQL treats comments that begin with fewer than 5 digits as normal comments.
-		versionDigits = 0
+	// Trim version number
+	sql = sql[idx:]
+
+	// Ignore MariaDBSandboxDirective
+	// Note: MySQL throws an error here
+	if bytes.HasPrefix(sql, []byte(MariaDBSandboxDirective)) {
+		return COMMENT, comment
 	}
 
-	skipIndex := versionDigits
-	for skipIndex < len(sql) && unicode.IsSpace(rune(sql[skipIndex])) {
-		skipIndex++
-	}
-	innerSQL = sql[skipIndex:]
-
-	if len(innerSQL) == 0 {
-		return COMMENT, buffer.Bytes()
+	// Ignore empty statements
+	if len(sql) == 0 {
+		return COMMENT, comment
 	}
 
-	tkn.specialComment = NewStringTokenizer(innerSQL)
-	// Calculate position where innerSQL starts in the original buffer
-	// specialCommentEndPos points just after the closing */, go back through the suffix and innerSQL
-	// Subtract 1 more to convert from 1-indexed Position to 0-indexed string index
-	tkn.specialComment.Position = tkn.specialCommentEndPos - suffixLen - len(innerSQL) - 1
+	// Calculate the position where the SQL statement starts in the original buffer
+	// |specialCommentEndPos| points just after the closing */
+	tkn.specialComment = NewStringTokenizer(string(sql))
+	tkn.specialComment.Position = tkn.specialCommentEndPos - SpecialCommentSuffixLength - len(sql) - 1
 
 	// For non-empty executable comments, scan the SQL content
 	return tkn.Scan()
@@ -871,9 +861,26 @@ func (tkn *Tokenizer) scanMySQLSpecificComment() (int, []byte) {
 	return tkn.scanExecutableComment("/*!")
 }
 
+const (
+	MariaDBSpecificCommentPrefix = "/*M!"
+
+	// MariaDBSandboxDirective is a special token for MariaDB clients to prevent shell/system commands.
+	// We ignore comments with this.
+	MariaDBSandboxDirective = `\-`
+
+	// MariaDBSkipVersion indicates that this query should not be executed in any version of MariaDB
+	// It translates to version 99.99.99, which should be higher than every MariaDB version
+	MariaDBSkipVersion = "999999"
+
+	MinVersionLength = 5
+	MaxVersionLength = 6
+
+	SpecialCommentSuffixLength = 2
+)
+
 // scanMariaDBSpecificComment scans MariaDB executable comments with /*M! prefix.
 func (tkn *Tokenizer) scanMariaDBSpecificComment() (int, []byte) {
-	return tkn.scanExecutableComment("/*M!")
+	return tkn.scanExecutableComment(MariaDBSpecificCommentPrefix)
 }
 
 // consumeNext writes current character to buffer and advances to next character.

@@ -303,37 +303,64 @@ func TestExecutableComments(t *testing.T) {
 	var testCases = []struct {
 		input  string
 		outSQL string
-	}{{
-		input:  "/*!50708 SET max_execution_time=5000 */",
-		outSQL: "set max_execution_time = 5000",
-	}, {
-		input:  "/*! SET max_execution_time=5000*/",
-		outSQL: "set max_execution_time = 5000",
-	}, {
-		input:  "/*M!100101 SET @@session.skip_parallel_replication=0*/",
-		outSQL: "set session skip_parallel_replication = 0",
-	}, {
-		input:  "/*M! SET @@session.gtid_domain_id=0*/",
-		outSQL: "set session gtid_domain_id = 0",
-	}, {
-		input:  "/*M!100101 SET @@session.skip_parallel_replication=0*/",
-		outSQL: "set session skip_parallel_replication = 0",
-	}, {
-		input:  "/*DOLT! SELECT 1 */",
-		outSQL: "select 1",
-	}, {
-		input:  "/*dolt! SET @a=2 */",
-		outSQL: "set @a = 2",
-	}, {
-		input:  "SELECT /*DOLT! 1 + */ 2",
-		outSQL: "select 1 + 2",
-	}, {
-		input:  "SELECT 1 /*DOLT ordinary comment */",
-		outSQL: "select 1",
-	}, {
-		input:  "SELECT 1 /*dog! ordinary comment */",
-		outSQL: "select 1",
-	}}
+	}{
+		{
+			input:  "/*!50708 SET max_execution_time=5000 */",
+			outSQL: "set max_execution_time = 5000",
+		},
+		{
+			input:  "/*! SET max_execution_time=5000*/",
+			outSQL: "set max_execution_time = 5000",
+		},
+		{
+			input:  "/*M!100101 SET @@session.skip_parallel_replication=0*/",
+			outSQL: "set session skip_parallel_replication = 0",
+		},
+		{
+			input:  "/*M! SET @@session.gtid_domain_id=0*/",
+			outSQL: "set session gtid_domain_id = 0",
+		},
+		{
+			input:  "/*M!100101 SET @@session.skip_parallel_replication=0*/",
+			outSQL: "set session skip_parallel_replication = 0",
+		},
+		{
+			input:  "/*M!999999 THIS SHOULD BE IGNORED*/ select 1",
+			outSQL: "select 1",
+		},
+		{
+			input:  "/*M!1234 THIS SHOULD BE IGNORED*/ select 1",
+			outSQL: "select 1",
+		},
+		{
+			input:  "/*M!1234567 THIS SHOULD BE IGNORED*/ select 1",
+			outSQL: "select 1",
+		},
+		{
+			input:  "/*M!123456\\- THIS SHOULD BE IGNORED*/ select 1",
+			outSQL: "select 1",
+		},
+		{
+			input:  "/*DOLT! SELECT 1 */",
+			outSQL: "select 1",
+		},
+		{
+			input:  "/*dolt! SET @a=2 */",
+			outSQL: "set @a = 2",
+		},
+		{
+			input:  "SELECT /*DOLT! 1 + */ 2",
+			outSQL: "select 1 + 2",
+		},
+		{
+			input:  "SELECT 1 /*DOLT ordinary comment */",
+			outSQL: "select 1",
+		},
+		{
+			input:  "SELECT 1 /*dog! ordinary comment */",
+			outSQL: "select 1",
+		},
+	}
 	for _, testCase := range testCases {
 		stmt, err := Parse(testCase.input)
 		if err != nil {
