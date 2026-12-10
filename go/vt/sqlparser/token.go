@@ -813,7 +813,7 @@ func (tkn *Tokenizer) scanExecutableComment(prefix string) (int, []byte) {
 		}
 		tkn.consumeNext(buffer)
 	}
-
+	
 	comment := buffer.Bytes()
 	sql := comment[len(prefix) : len(comment)-SpecialCommentSuffixLength]
 
@@ -841,10 +841,9 @@ func (tkn *Tokenizer) scanExecutableComment(prefix string) (int, []byte) {
 		return COMMENT, comment
 	}
 
-	tkn.specialComment = NewStringTokenizer(string(sql))
 	// Calculate the position where the SQL statement starts in the original buffer
-	// specialCommentEndPos points just after the closing */, go back through the suffix and innerSQL
-	// Subtract 1 more to convert from 1-indexed Position to 0-indexed string index
+	// |specialCommentEndPos| points just after the closing */
+	tkn.specialComment = NewStringTokenizer(string(sql))
 	tkn.specialComment.Position = tkn.specialCommentEndPos - SpecialCommentSuffixLength - len(sql) - 1
 
 	// For non-empty executable comments, scan the SQL content
