@@ -325,6 +325,18 @@ func TestExecutableComments(t *testing.T) {
 			outSQL: "set session skip_parallel_replication = 0",
 		},
 		{
+			input:  "/*M!999999 THIS SHOULD BE IGNORED*/ select 1",
+			outSQL: "select 1",
+		},
+		{
+			input:  "/*M!1234 THIS SHOULD BE IGNORED*/ select 1",
+			outSQL: "select 1",
+		},
+		{
+			input:  "/*M!1234567 THIS SHOULD BE IGNORED*/ select 1",
+			outSQL: "select 1",
+		},
+		{
 			input:  "/*DOLT! SELECT 1 */",
 			outSQL: "select 1",
 		},
