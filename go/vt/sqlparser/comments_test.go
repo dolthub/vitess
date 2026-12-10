@@ -337,6 +337,10 @@ func TestExecutableComments(t *testing.T) {
 			outSQL: "select 1",
 		},
 		{
+			input:  "/*M!123456\\- THIS SHOULD BE IGNORED*/ select 1",
+			outSQL: "select 1",
+		},
+		{
 			input:  "/*DOLT! SELECT 1 */",
 			outSQL: "select 1",
 		},
