@@ -813,7 +813,7 @@ func (tkn *Tokenizer) scanExecutableComment(prefix string) (int, []byte) {
 		}
 		tkn.consumeNext(buffer)
 	}
-	
+
 	comment := buffer.Bytes()
 	sql := comment[len(prefix) : len(comment)-SpecialCommentSuffixLength]
 
@@ -826,7 +826,7 @@ func (tkn *Tokenizer) scanExecutableComment(prefix string) (int, []byte) {
 		return COMMENT, comment
 	}
 	// Invalid/Skipped version numbers are treated as comments
-	if idx < MinVersionLength || idx > MaxVersionLength {
+	if idx != 0 && (idx < MinVersionLength || idx > MaxVersionLength) {
 		return COMMENT, comment
 	}
 	if prefix == MariaDBSpecificCommentPrefix && string(sql[:idx]) == MariaDBSkipVersion {
@@ -837,7 +837,13 @@ func (tkn *Tokenizer) scanExecutableComment(prefix string) (int, []byte) {
 	sql = sql[idx:]
 
 	// Ignore MariaDBSandboxDirective
+	// Note: MySQL throws an error here
 	if bytes.HasPrefix(sql, []byte(MariaDBSandboxDirective)) {
+		return COMMENT, comment
+	}
+
+	// Ignore empty statements
+	if len(sql) == 0 {
 		return COMMENT, comment
 	}
 
