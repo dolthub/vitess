@@ -176,6 +176,15 @@ func (tkn *Tokenizer) Error(err string) {
 }
 
 // digestToken stores a token and its value for later retrieval when necessary for additional look-ahead
+// scanSkippingComments returns the next token that isn't a comment, unless comments are passed to the parser.
+func (tkn *Tokenizer) scanSkippingComments() (int, []byte) {
+	token, val := tkn.Scan()
+	for token == COMMENT && !tkn.AllowComments {
+		token, val = tkn.Scan()
+	}
+	return token, val
+}
+
 func (tkn *Tokenizer) digestToken(token int, value []byte) {
 	tkn.digestedTokens = append(tkn.digestedTokens, tokenAndValue{token: token, value: value})
 }
@@ -498,10 +507,15 @@ func (tkn *Tokenizer) scanIdentifier(firstByte byte, isDbSystemVariable bool) (i
 			}
 		case WITH:
 			// WITH ROLLUP is one token, as in MySQL's lexer, so it can't be confused with a view's WITH CHECK OPTION
-			// or a WITH clause after a GROUP BY list.
-			token, val := tkn.Scan()
+			// or a WITH clause after a GROUP BY list. Comments between the two words are skipped, as Lex skips them.
+			token, val := tkn.scanSkippingComments()
 			if token == ROLLUP {
-				return WITH_ROLLUP, append(buffer.Bytes(), append([]byte{' '}, val...)...)
+				// WITH rollup AS (...) and WITH rollup (cols) AS (...) start a common table expression named rollup
+				next, nextVal := tkn.scanSkippingComments()
+				tkn.digestToken(next, nextVal)
+				if next != AS && next != '(' {
+					return WITH_ROLLUP, append(buffer.Bytes(), append([]byte{' '}, val...)...)
+				}
 			}
 			tkn.digestToken(token, val)
 			return WITH, buffer.Bytes()

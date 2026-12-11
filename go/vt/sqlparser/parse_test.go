@@ -1278,6 +1278,21 @@ var (
 			input:  "select rollup from t group by rollup",
 			output: "select `rollup` from t group by `rollup`",
 		}, {
+			input:  "select a, sum(b) from t group by a with /* comment */ rollup",
+			output: "select a, sum(b) from t group by a with rollup",
+		}, {
+			input:  "select a from t group by a with -- comment\n rollup having a > 1",
+			output: "select a from t group by a with rollup having a > 1",
+		}, {
+			input:  "with rollup as (select 1) select * from rollup",
+			output: "with `rollup` as (select 1) select * from `rollup`",
+		}, {
+			input:  "with rollup (a) as (select 1) select a from rollup",
+			output: "with `rollup` (a) as (select 1) select a from `rollup`",
+		}, {
+			input:  "with rollup as (select a, sum(b) as s from t group by a with rollup) select * from rollup",
+			output: "with `rollup` as (select a, sum(b) as s from t group by a with rollup) select * from `rollup`",
+		}, {
 			input: "select /* having */ 1 from t having a = b",
 		}, {
 			input:  "select /* simple order by */ 1 from t order by a",
