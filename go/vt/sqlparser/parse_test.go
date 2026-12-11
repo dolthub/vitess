@@ -1256,6 +1256,43 @@ var (
 		}, {
 			input: "select /* group by */ 1 from t group by a",
 		}, {
+			input: "select a, sum(b) from t group by a with rollup",
+		}, {
+			input:  "SELECT a, b, SUM(c) FROM t GROUP BY a, b WITH ROLLUP HAVING SUM(c) > 1 ORDER BY a LIMIT 5",
+			output: "select a, b, SUM(c) from t group by a, b with rollup having SUM(c) > 1 order by a asc limit 5",
+		}, {
+			input:  "select coalesce(a, 'none') as k, count(distinct b) from t group by k with  rollup",
+			output: "select coalesce(a, 'none') as k, count(distinct b) from t group by k with rollup",
+		}, {
+			input:  "select * from (select a, sum(b) from t group by a with rollup) as s",
+			output: "select * from (select a, sum(b) from t group by a with rollup) as s",
+		}, {
+			input: "select a, sum(b) from t group by a with rollup union all select 1, 2",
+		}, {
+			input:  "create view v as select a, sum(b) from t group by a with rollup with check option",
+			output: "create view v as select a, sum(b) from t group by a with rollup with cascaded check option",
+		}, {
+			input:  "create view v as select a from t group by a WITH LOCAL CHECK OPTION",
+			output: "create view v as select a from t group by a with local check option",
+		}, {
+			input:  "select rollup from t group by rollup",
+			output: "select `rollup` from t group by `rollup`",
+		}, {
+			input:  "select a, sum(b) from t group by a with /* comment */ rollup",
+			output: "select a, sum(b) from t group by a with rollup",
+		}, {
+			input:  "select a from t group by a with -- comment\n rollup having a > 1",
+			output: "select a from t group by a with rollup having a > 1",
+		}, {
+			input:  "with rollup as (select 1) select * from rollup",
+			output: "with `rollup` as (select 1) select * from `rollup`",
+		}, {
+			input:  "with rollup (a) as (select 1) select a from rollup",
+			output: "with `rollup` (a) as (select 1) select a from `rollup`",
+		}, {
+			input:  "with rollup as (select a, sum(b) as s from t group by a with rollup) select * from rollup",
+			output: "with `rollup` as (select a, sum(b) as s from t group by a with rollup) select * from `rollup`",
+		}, {
 			input: "select /* having */ 1 from t having a = b",
 		}, {
 			input:  "select /* simple order by */ 1 from t order by a",
@@ -6244,6 +6281,14 @@ func TestInvalid(t *testing.T) {
 			err:   "syntax error",
 		},
 		{
+			input: "select a from t with rollup",
+			err:   "syntax error",
+		},
+		{
+			input: "select a, sum(b) from t group by with rollup",
+			err:   "syntax error",
+		},
+		{
 			input: "select '1' '2",
 			err:   "syntax error",
 		},
@@ -9638,6 +9683,7 @@ var correctlyDoParse = []string{
 	"reuse",
 	"reverse",
 	"role",
+	"rollup",
 	"rollback",
 	"rollup",
 	"rotate",
