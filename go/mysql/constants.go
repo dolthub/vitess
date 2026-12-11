@@ -574,6 +574,9 @@ const (
 
 	// server not available
 	ERServerIsntAvailable = 3168
+
+	// require_secure_transport is enabled and the client did not use TLS
+	ERSecureTransportRequired = 3159
 )
 
 // Sql states for errors.

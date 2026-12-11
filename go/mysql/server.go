@@ -488,8 +488,13 @@ func (l *Listener) handle(ctx context.Context, conn net.Conn, connectionID uint3
 			}
 		}
 	} else {
-		if l.RequireSecureTransport {
-			c.writeErrorPacketFromError(vterrors.Errorf(vtrpc.Code_UNAVAILABLE, "server does not allow insecure connections, client must use SSL/TLS"))
+		// Like MySQL, Unix socket connections count as secure transport.
+		if l.RequireSecureTransport && !c.IsUnixSocket() {
+			l.handleConnectionWarning(c, fmt.Sprintf(
+				"Rejected insecure connection from %s: require_secure_transport is enabled", c))
+			c.writeErrorPacket(ERSecureTransportRequired, SSUnknownSQLState,
+				"Connections using insecure transport are prohibited while --require_secure_transport=ON.")
+			return
 		}
 		connCountByTLSVer.Add(versionNoTLS, 1)
 		defer connCountByTLSVer.Add(versionNoTLS, -1)
