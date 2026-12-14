@@ -1828,9 +1828,10 @@ func allowedWithOpenCursor(cmd byte) bool {
 	}
 }
 
-// ownedResult returns a copy of |qr| whose values don't share memory with it. A handler can reuse the memory behind
-// a result once its callback returns, but a cursor holds its rows until later fetches.
-func ownedResult(qr *sqltypes.Result) *sqltypes.Result {
+// deepCopyResult returns a copy of |qr| whose row values don't share memory with it. Unlike Result.Copy, it copies
+// the bytes behind each value. A handler can reuse the memory behind a result once its callback returns, but a cursor
+// holds its rows until later fetches.
+func deepCopyResult(qr *sqltypes.Result) *sqltypes.Result {
 	if qr == nil {
 		return nil
 	}
@@ -2045,7 +2046,7 @@ func (c *Conn) execPrepareStatement(ctx context.Context, stmtID uint32, cursorTy
 			// block until query results are sent or receive signal to quit
 			var qerr error
 			select {
-			case next <- cursorBatch{result: ownedResult(qr), statusFlags: c.StatusFlags}:
+			case next <- cursorBatch{result: deepCopyResult(qr), statusFlags: c.StatusFlags}:
 			case qerr = <-quit:
 			}
 			return qerr
