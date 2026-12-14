@@ -1550,7 +1550,7 @@ func (r *Return) Format(buf *TrackedBuffer) {
 
 // walkSubtree implements the interface WalkableSQLNode.
 func (r *Return) walkSubtree(visit Visit) error {
-	return nil
+	return Walk(visit, r.Expr)
 }
 
 // Iterate represents the ITERATE statement
@@ -2121,6 +2121,20 @@ type ProcedureParam struct {
 	Type      ColumnType
 }
 
+type FunctionSpec struct {
+	Body            Statement
+	FuncName        FunctionName
+	Definer         string
+	Params          []FunctionParam
+	ReturnType      ColumnType
+	Characteristics []Characteristic
+}
+
+type FunctionParam struct {
+	Name string
+	Type ColumnType
+}
+
 type EventSpec struct {
 	Body                 Statement
 	OnSchedule           *EventScheduleSpec
@@ -2299,6 +2313,8 @@ type DDL struct {
 	TriggerSpec *TriggerSpec
 	// ProcedureSpec is set for CREATE PROCEDURE operations
 	ProcedureSpec *ProcedureSpec
+	// FunctionSpec is set for CREATE / DROP FUNCTION operations
+	FunctionSpec *FunctionSpec
 	// AlterCollationSpec is set for CHARACTER SET / COLLATE operations on ALTER statements
 	AlterCollationSpec *AlterCollationSpec
 	// AlterCommentSpec is set for COMMENT operations on ALTER statements
@@ -2470,6 +2486,25 @@ func (node *DDL) Format(buf *TrackedBuffer) {
 				sb.WriteString(" " + characteristic.String())
 			}
 			buf.Myprintf("%s %v", sb.String(), proc.Body)
+		} else if node.FunctionSpec != nil {
+			fn := node.FunctionSpec
+			sb := strings.Builder{}
+			sb.WriteString("create ")
+			if fn.Definer != "" {
+				sb.WriteString(fmt.Sprintf("definer = %s ", fn.Definer))
+			}
+			sb.WriteString(fmt.Sprintf("function %s (", fn.FuncName))
+			for i, param := range fn.Params {
+				if i > 0 {
+					sb.WriteString(", ")
+				}
+				sb.WriteString(fmt.Sprintf("%s %s", param.Name, param.Type.String()))
+			}
+			sb.WriteString(fmt.Sprintf(") returns %s", fn.ReturnType.String()))
+			for _, characteristic := range fn.Characteristics {
+				sb.WriteString(" " + characteristic.String())
+			}
+			buf.Myprintf("%s %v", sb.String(), fn.Body)
 		} else if node.EventSpec != nil {
 			event := node.EventSpec
 			sb := strings.Builder{}
@@ -2550,6 +2585,12 @@ func (node *DDL) Format(buf *TrackedBuffer) {
 				exists = " if exists"
 			}
 			buf.Myprintf(fmt.Sprintf("%s procedure%s %v", node.Action, exists, node.ProcedureSpec.ProcName))
+		} else if node.FunctionSpec != nil {
+			exists = ""
+			if node.IfExists {
+				exists = " if exists"
+			}
+			buf.Myprintf(fmt.Sprintf("%s function%s %v", node.Action, exists, node.FunctionSpec.FuncName))
 		} else if node.EventSpec != nil {
 			exists = ""
 			if node.IfExists {
@@ -4187,6 +4228,7 @@ func (node *Explain) walkSubtree(visit Visit) error {
 const (
 	CreateTriggerStr   = "create trigger"
 	CreateProcedureStr = "create procedure"
+	CreateFunctionStr  = "create function"
 	CreateEventStr     = "create event"
 	CreateTableStr     = "create table"
 	CreateViewStr      = "create view"
@@ -4252,7 +4294,7 @@ func (node *Show) Format(buf *TrackedBuffer) {
 			buf.Myprintf(" where %v", node.ShowIndexFilterOpt)
 		}
 		return
-	case CreateTriggerStr, CreateProcedureStr, CreateEventStr:
+	case CreateTriggerStr, CreateProcedureStr, CreateFunctionStr, CreateEventStr:
 		buf.Myprintf("show %s %v", loweredType, node.Table)
 		return
 	case CreateTableStr:
@@ -5452,6 +5494,48 @@ func (node ProcedureName) walkSubtree(visit Visit) error {
 // IsEmpty returns true if TableName is nil or empty.
 func (node ProcedureName) IsEmpty() bool {
 	// If Name is empty, Qualifier is also empty.
+	return node.Name.IsEmpty()
+}
+
+// FunctionName represents a stored function name.
+// Qualifier, if specified, represents a database name.
+type FunctionName struct {
+	Name      ColIdent
+	Qualifier TableIdent
+}
+
+// Format formats the node.
+func (node FunctionName) Format(buf *TrackedBuffer) {
+	if node.IsEmpty() {
+		return
+	}
+	if !node.Qualifier.IsEmpty() {
+		buf.Myprintf("%v.", node.Qualifier)
+	}
+	buf.Myprintf("%v", node.Name)
+}
+
+// String returns the string representation of FunctionName.
+func (node FunctionName) String() string {
+	if node.IsEmpty() {
+		return ""
+	}
+	if !node.Qualifier.IsEmpty() {
+		return fmt.Sprintf("%s.%s", node.Qualifier.String(), node.Name)
+	}
+	return node.Name.String()
+}
+
+func (node FunctionName) walkSubtree(visit Visit) error {
+	return Walk(
+		visit,
+		node.Name,
+		node.Qualifier,
+	)
+}
+
+// IsEmpty returns true if FunctionName is empty.
+func (node FunctionName) IsEmpty() bool {
 	return node.Name.IsEmpty()
 }
 

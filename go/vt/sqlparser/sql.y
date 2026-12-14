@@ -182,7 +182,7 @@ func tryCastStatement(v interface{}) Statement {
 
 // Stored Procedure Tokens
 %token <bytes> DECLARE CONDITION CURSOR CONTINUE EXIT UNDO HANDLER FOUND SQLWARNING SQLEXCEPTION FETCH OPEN CLOSE
-%token <bytes> LOOP LEAVE ITERATE REPEAT UNTIL WHILE DO RETURN
+%token <bytes> LOOP LEAVE ITERATE REPEAT UNTIL WHILE DO RETURN RETURNS
 
 // Permissions Tokens
 %token <bytes> USER IDENTIFIED ROLE REUSE GRANT GRANTS REVOKE NONE ATTRIBUTE RANDOM PASSWORD INITIAL AUTHENTICATION
@@ -508,6 +508,8 @@ func tryCastStatement(v interface{}) Statement {
 %type <val> call_param_list_opt
 %type <val> proc_param_list_opt proc_param_list
 %type <val> proc_param
+%type <val> func_param_list_opt func_param_list
+%type <val> func_param
 %type <val> characteristic_list_opt characteristic_list
 %type <val> characteristic
 %type <val> fields_opt
@@ -1509,6 +1511,33 @@ create_statement:
       },
     }
   }
+| CREATE definer_opt FUNCTION procedure_name '(' func_param_list_opt ')' RETURNS column_type charset_opt collate_opt characteristic_list_opt lexer_old_position special_comment_mode statement_list_statement lexer_position
+  {
+    procName := $4.(ProcedureName)
+    funcName := FunctionName{Name: procName.Name, Qualifier: procName.Qualifier}
+    retType := $9.(ColumnType)
+    retType.Charset = $10.(string)
+    retType.Collate = $11.(string)
+    $$ = &DDL{
+      Action: CreateStr,
+      FunctionSpec: &FunctionSpec{
+        FuncName: funcName,
+        Definer: $2.(string),
+        Params: $6.([]FunctionParam),
+        ReturnType: retType,
+        Characteristics: $12.([]Characteristic),
+        Body: tryCastStatement($15),
+      },
+      SpecialCommentMode: $14.(bool),
+      SubStatementPositionStart: $13.(int),
+      SubStatementPositionEnd: $16.(int) - 1,
+      Auth: AuthInformation{
+        AuthType: AuthType_CREATE_ROUTINE,
+        TargetType: AuthTargetType_DatabaseIdentifiers,
+        TargetNames: []string{funcName.Qualifier.String()},
+      },
+    }
+  }
 | CREATE USER not_exists_opt account_with_auth_list default_role_opt tls_options account_limits pass_lock_options user_comment_attribute
   {
     var notExists bool
@@ -2405,6 +2434,34 @@ proc_param:
     $$ = ProcedureParam{Direction: ProcedureParamDirection_Out, Name: $2.(ColIdent).String(), Type: $3.(ColumnType)}
   }
 
+func_param_list_opt:
+  {
+    $$ = []FunctionParam(nil)
+  }
+| func_param_list
+  {
+    $$ = $1.([]FunctionParam)
+  }
+
+func_param_list:
+  func_param
+  {
+    $$ = []FunctionParam{$1.(FunctionParam)}
+  }
+| func_param_list ',' func_param
+  {
+    $$ = append($$.([]FunctionParam), $3.(FunctionParam))
+  }
+
+func_param:
+  sql_id column_type charset_opt collate_opt
+  {
+    ct := $2.(ColumnType)
+    ct.Charset = $3.(string)
+    ct.Collate = $4.(string)
+    $$ = FunctionParam{Name: $1.(ColIdent).String(), Type: ct}
+  }
+
 characteristic_list_opt:
   {
     $$ = []Characteristic(nil)
@@ -3135,7 +3192,7 @@ iterate_statement:
   }
 
 return_statement:
-  RETURN value_expression
+  RETURN expression
   {
     $$ = &Return{Expr: tryCastExpr($2)}
   }
@@ -6970,6 +7027,27 @@ drop_statement:
       },
     }
   }
+| DROP FUNCTION exists_opt procedure_name
+  {
+    var exists bool
+    if $3.(int) != 0 {
+      exists = true
+    }
+    procName := $4.(ProcedureName)
+    funcName := FunctionName{Name: procName.Name, Qualifier: procName.Qualifier}
+    $$ = &DDL{
+      Action: DropStr,
+      FunctionSpec: &FunctionSpec{
+        FuncName: funcName,
+      },
+      IfExists: exists,
+      Auth: AuthInformation{
+        AuthType: AuthType_ALTER_ROUTINE,
+        TargetType: AuthTargetType_DatabaseIdentifiers,
+        TargetNames: []string{funcName.Qualifier.String()},
+      },
+    }
+  }
 | DROP USER exists_opt account_name_list
   {
     var exists bool
@@ -7241,6 +7319,19 @@ show_statement:
       Table: $4.(TableName),
       Auth: AuthInformation{
         AuthType: AuthType_SHOW_CREATE_PROCEDURE,
+        TargetType: AuthTargetType_Ignore,
+        TargetNames: []string{tableName.DbQualifier.String()},
+      },
+    }
+  }
+| SHOW CREATE FUNCTION table_name
+  {
+    tableName := $4.(TableName)
+    $$ = &Show{
+      Type: CreateFunctionStr,
+      Table: $4.(TableName),
+      Auth: AuthInformation{
+        AuthType: AuthType_SHOW_CREATE_FUNCTION,
         TargetType: AuthTargetType_Ignore,
         TargetNames: []string{tableName.DbQualifier.String()},
       },
@@ -11890,6 +11981,7 @@ non_reserved_keyword:
 | RESPECT
 | RESTART
 | RETAIN
+| RETURNS
 | REUSE
 | ROLE
 | ROLLBACK
