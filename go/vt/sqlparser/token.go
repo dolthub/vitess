@@ -246,9 +246,6 @@ func (tkn *Tokenizer) Scan() (int, []byte) {
 	}
 
 	tkn.skipBlank()
-	if tkn.lastChar != eofChar && tkn.Position > 0 {
-		tkn.OldPosition = tkn.Position - 1
-	}
 	switch ch := tkn.lastChar; {
 	case isLetter(ch):
 		tkn.next()
@@ -759,6 +756,7 @@ func (tkn *Tokenizer) scanString(delim uint16, typ int) (int, []byte) {
 	}
 
 	// mysql strings get auto concatenated, so see if the next token is a string and scan it if so
+	savedLastChar, savedPos, savedBufPos, savedBufSize := tkn.lastChar, tkn.Position, tkn.bufPos, tkn.bufSize
 	tkn.skipBlank()
 	if contains(tkn.stringLiteralQuotes, tkn.lastChar) == tkn.lastChar {
 		delim := tkn.lastChar
@@ -769,6 +767,11 @@ func (tkn *Tokenizer) scanString(delim uint16, typ int) (int, []byte) {
 		} else {
 			return LEX_ERROR, buffer.Bytes()
 		}
+	}
+	if tkn.bufSize == savedBufSize && tkn.bufPos >= savedBufPos {
+		tkn.lastChar = savedLastChar
+		tkn.Position = savedPos
+		tkn.bufPos = savedBufPos
 	}
 
 	return typ, buffer.Bytes()
