@@ -9385,6 +9385,10 @@ function_call_aggregate_with_window:
   {
     $$ = &FuncExpr{Name: NewColIdent(string($1)), Exprs: SelectExprs{&StarExpr{}}, Over: $5.(*Over)}
   }
+| COUNT openb ALL '*' closeb over_opt
+  {
+    $$ = &FuncExpr{Name: NewColIdent(string($1)), Exprs: SelectExprs{&StarExpr{}}, Over: $6.(*Over)}
+  }
 | COUNT openb distinct_opt argument_expression_list closeb over_opt
   {
     $$ = &FuncExpr{Name: NewColIdent(string($1)), Exprs: $4.(SelectExprs), Distinct: $3.(string) == DistinctStr, Over: $6.(*Over)}
