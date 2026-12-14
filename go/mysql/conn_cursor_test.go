@@ -269,3 +269,154 @@ func TestServerSideCursorFetch(t *testing.T) {
 		t.Fatal("watcher did not return after the cursor query finished")
 	}
 }
+
+// scratchCursorHandler streams rows whose values share one scratch buffer, which it overwrites once each callback
+// returns, as go-mysql-server reuses its pooled buffer. It counts the session commands that reach it.
+type scratchCursorHandler struct {
+	*testHandler
+	rows, batch    int
+	queries, useDB int
+}
+
+func (h *scratchCursorHandler) ComStmtExecute(ctx context.Context, c *Conn, prepare *PrepareData, callback func(*sqltypes.Result) error) error {
+	fields := []*querypb.Field{{Name: "v", Type: querypb.Type_VARCHAR}}
+	scratch := make([]byte, 0, 64)
+	for start := 1; start <= h.rows; start += h.batch {
+		scratch = scratch[:0]
+		res := &sqltypes.Result{Fields: fields}
+		for id := start; id < start+h.batch && id <= h.rows; id++ {
+			n := len(scratch)
+			scratch = append(scratch, "row"+strconv.Itoa(id)...)
+			res.Rows = append(res.Rows, []sqltypes.Value{sqltypes.MakeTrusted(querypb.Type_VARCHAR, scratch[n:len(scratch):len(scratch)])})
+		}
+		if err := callback(res); err != nil {
+			return err
+		}
+		for i := range scratch {
+			scratch[i] = 'X'
+		}
+	}
+	return nil
+}
+
+func (h *scratchCursorHandler) ComQuery(ctx context.Context, c *Conn, query string, callback ResultSpoolFn) error {
+	h.queries++
+	return h.testHandler.ComQuery(ctx, c, query, callback)
+}
+
+func (h *scratchCursorHandler) ComInitDB(c *Conn, schemaName string) error {
+	h.useDB++
+	return nil
+}
+
+// TestServerSideCursorIsolation checks that an open cursor's rows don't share memory with the handler's results, and
+// that commands that would run on the session are refused until the cursor is exhausted.
+func TestServerSideCursorIsolation(t *testing.T) {
+	listener, sConn, cConn := createSocketPair(t)
+	defer listener.Close()
+	defer sConn.Close()
+	defer cConn.Close()
+
+	handler := &scratchCursorHandler{testHandler: &testHandler{}, rows: 3, batch: 2}
+	const stmtID = 9
+	sConn.PrepareData = map[uint32]*PrepareData{
+		stmtID: {StatementID: stmtID, PrepareStmt: "select v from t"},
+	}
+
+	ctx := context.Background()
+	// roundTripUntil runs one command and returns the packets of its response, through the packet that |last| reports
+	// ends it.
+	roundTripUntil := func(packet []byte, last func([]byte) bool) [][]byte {
+		t.Helper()
+		serverErr := make(chan error, 1)
+		go func() { serverErr <- sConn.handleNextCommand(ctx, handler) }()
+		cConn.sequence = 0
+		if err := cConn.writePacket(packet); err != nil {
+			t.Fatalf("client write failed: %v", err)
+		}
+		if err := cConn.flush(ctx); err != nil {
+			t.Fatalf("client flush failed: %v", err)
+		}
+		var packets [][]byte
+		for {
+			if err := cConn.Conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			data, err := cConn.ReadPacket(ctx)
+			if err != nil {
+				t.Fatalf("client read failed: %v", err)
+			}
+			packets = append(packets, append([]byte(nil), data...))
+			if last(data) {
+				break
+			}
+		}
+		if err := <-serverErr; err != nil {
+			t.Fatalf("handleNextCommand failed: %v", err)
+		}
+		return packets
+	}
+	roundTrip := func(packet []byte) [][]byte {
+		t.Helper()
+		return roundTripUntil(packet, func(data []byte) bool { return isEOFPacket(data) || data[0] == ErrPacket })
+	}
+	// fetchedValues decodes the single VARCHAR column of binary-protocol row packets.
+	fetchedValues := func(packets [][]byte) []string {
+		t.Helper()
+		var vals []string
+		for _, p := range packets[:len(packets)-1] {
+			// header byte, one null-bitmap byte, then a length-encoded string
+			if len(p) < 3 || p[0] != 0 {
+				t.Fatalf("unexpected row packet %v", p)
+			}
+			n := int(p[2])
+			vals = append(vals, string(p[3:3+n]))
+		}
+		return vals
+	}
+	fetch := []byte{ComStmtFetch, stmtID, 0, 0, 0, 2, 0, 0, 0}
+
+	if packets := roundTrip([]byte{ComStmtExecute, stmtID, 0, 0, 0, ReadOnly, 1, 0, 0, 0}); packets[len(packets)-1][0] == ErrPacket {
+		t.Fatalf("execute failed: %v", packets)
+	}
+	if sConn.cs == nil {
+		t.Fatal("expected an open cursor")
+	}
+
+	for _, cmd := range [][]byte{
+		append([]byte{ComQuery}, "select 1"...),
+		append([]byte{ComInitDB}, "other"...),
+	} {
+		packets := roundTripUntil(cmd, func([]byte) bool { return true })
+		if packets[0][0] != ErrPacket {
+			t.Fatalf("command %d with an open cursor: expected an error packet, got %v", cmd[0], packets)
+		}
+	}
+	if handler.queries != 0 || handler.useDB != 0 {
+		t.Fatalf("commands reached the handler while the cursor was open: %d queries, %d database changes", handler.queries, handler.useDB)
+	}
+
+	var got []string
+	got = append(got, fetchedValues(roundTrip(fetch))...)
+	got = append(got, fetchedValues(roundTrip(fetch))...)
+	want := []string{"row1", "row2", "row3"}
+	if len(got) != len(want) {
+		t.Fatalf("fetched %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("fetched %v, want %v", got, want)
+		}
+	}
+	if sConn.cs != nil {
+		t.Fatal("expected the cursor to be exhausted")
+	}
+
+	// The query's response is a single OK or error packet.
+	if packets := roundTripUntil(append([]byte{ComQuery}, "select 1"...), func([]byte) bool { return true }); packets[0][0] == ErrPacket {
+		t.Fatalf("query after the cursor was exhausted failed: %v", packets)
+	}
+	if handler.queries != 1 {
+		t.Fatalf("expected the query to reach the handler once the cursor was exhausted, got %d", handler.queries)
+	}
+}
