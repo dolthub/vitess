@@ -6132,6 +6132,10 @@ end`,
 			sel:   "begin declare c int; set c = a + b; return c; end",
 		},
 		{
+			query: "create function f1(a int) returns int deterministic comment 'my comment' return a + 1",
+			sel:   "return a + 1",
+		},
+		{
 			query: `/*!50400 create procedure p1(n double, m double)
 begin
 	set @s = '';

@@ -246,6 +246,9 @@ func (tkn *Tokenizer) Scan() (int, []byte) {
 	}
 
 	tkn.skipBlank()
+	if tkn.lastChar != eofChar && tkn.Position > 0 {
+		tkn.OldPosition = tkn.Position - 1
+	}
 	switch ch := tkn.lastChar; {
 	case isLetter(ch):
 		tkn.next()
