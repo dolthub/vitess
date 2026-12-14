@@ -1052,6 +1052,15 @@ var (
 		}, {
 			input: "select /* function with distinct */ count(distinct a) from t",
 		}, {
+			input:  "select count(all *) from t",
+			output: "select count(*) from t",
+		}, {
+			input:  "select count(all *) over () from t",
+			output: "select count(*) over () from t",
+		}, {
+			input:  "select count(all a) from t",
+			output: "select count(a) from t",
+		}, {
 			input: "select /* if as func */ 1 from t where a = if(b)",
 		},
 		{
@@ -6539,6 +6548,14 @@ func TestInvalid(t *testing.T) {
 		},
 		{
 			input: "select count(t.*) over () from t",
+			err:   "syntax error",
+		},
+		{
+			input: "select count(all t.*) from t",
+			err:   "syntax error",
+		},
+		{
+			input: "select sum(all *) from t",
 			err:   "syntax error",
 		},
 		{
