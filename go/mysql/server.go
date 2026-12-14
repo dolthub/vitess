@@ -18,10 +18,13 @@ package mysql
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -30,7 +33,6 @@ import (
 	"github.com/dolthub/vitess/go/sqltypes"
 	"github.com/dolthub/vitess/go/stats"
 	"github.com/dolthub/vitess/go/sync2"
-	"github.com/dolthub/vitess/go/tb"
 	"github.com/dolthub/vitess/go/vt/log"
 	querypb "github.com/dolthub/vitess/go/vt/proto/query"
 	"github.com/dolthub/vitess/go/vt/proto/vtrpc"
@@ -409,10 +411,12 @@ func (l *Listener) handle(ctx context.Context, conn net.Conn, connectionID uint3
 	c := newServerConn(conn, l)
 	c.ConnectionID = connectionID
 
-	// Catch panics, and close the connection in any case.
+	// Catch panics, and close the connection in any case. A panic here comes from
+	// connection setup or teardown; one from a command is caught below.
+	panicked := false
 	defer func() {
 		if x := recover(); x != nil {
-			log.Errorf("mysql_server caught panic:\n%v\n%s", x, tb.Stack(4))
+			l.handlePanic(ctx, c, x, !panicked)
 		}
 
 		// We call flush here in case there's a premature return after
@@ -430,6 +434,16 @@ func (l *Listener) handle(ctx context.Context, conn net.Conn, connectionID uint3
 	defer connCount.Add(-1)
 
 	defer c.discardCursor()
+
+	// A panic that escapes a command ends the connection: the session's state
+	// can't be trusted afterwards. Recovering it before the cleanup above sends the
+	// client its error before the handler tears the session down.
+	defer func() {
+		if x := recover(); x != nil {
+			panicked = true
+			l.handlePanic(ctx, c, x, true)
+		}
+	}()
 
 	// First build and send the server handshake packet.
 	serverAuthPluginData, err := c.writeHandshakeV10(l.ServerVersion, l.authServer, l.TLSConfig != nil)
@@ -644,6 +658,66 @@ func (l *Listener) handle(ctx context.Context, conn net.Conn, connectionID uint3
 			return
 		}
 	}
+}
+
+// panicStackCarrier is implemented by a panic value that was recovered on
+// another goroutine and raised again on the connection's. PanicStack returns
+// the stack of the original panic.
+type panicStackCarrier interface {
+	PanicStack() []byte
+}
+
+// panicStack returns the stack of the panic |x|. Call it from the deferred
+// function that recovered |x|, while the panicking frames are still on the
+// stack.
+func panicStack(x any) []byte {
+	if p, ok := x.(panicStackCarrier); ok {
+		return p.PanicStack()
+	}
+	return debug.Stack()
+}
+
+// handlePanic logs the panic |x|, which escaped while serving |c|, with its
+// stack under a new reference id. If |sendError| is set, it sends the client a
+// generic error that names the reference; the panic message and stack go only
+// to the server log. The caller closes the connection.
+func (l *Listener) handlePanic(ctx context.Context, c *Conn, x any, sendError bool) {
+	ref := newPanicReference()
+	log.Errorf("mysql_server caught panic on connection %d (ref %s):\n%v\n%s", c.ConnectionID, ref, x, panicStack(x))
+	if !sendError {
+		return
+	}
+
+	// The panic may have left a packet half read or written; sending the error
+	// must not panic in turn.
+	defer func() {
+		if y := recover(); y != nil {
+			log.Errorf("could not send the error for panic ref %s to %s: %v", ref, c, y)
+		}
+	}()
+	switch c.currentEphemeralPolicy {
+	case ephemeralWrite:
+		c.recycleWritePacket()
+	case ephemeralRead:
+		c.recycleReadPacket()
+	}
+	if err := c.writeErrorPacket(ERInternalError, SSUnknownSQLState, "Internal error: unexpected server error, see the server log (ref %s)", ref); err != nil {
+		log.Errorf("could not send the error for panic ref %s to %s: %v", ref, c, err)
+		return
+	}
+	if err := c.flush(ctx); err != nil {
+		log.Errorf("could not send the error for panic ref %s to %s: %v", ref, c, err)
+	}
+}
+
+// newPanicReference returns a random id that ties the error a client gets for a
+// panic to the panic's entry in the server log.
+func newPanicReference() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "unavailable"
+	}
+	return hex.EncodeToString(b[:])
 }
 
 // handleConnectionError logs |reason| as an error and notifies the handler that a connection has been aborted.

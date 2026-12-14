@@ -723,15 +723,16 @@ func TestServer(t *testing.T) {
 	// Set the slow connect threshold to something high that we don't expect to trigger
 	l.SlowConnectWarnThreshold.Set(time.Duration(time.Second * 1))
 
-	// Run a 'panic' command, other side should panic, recover and
-	// close the connection.
+	// Run a 'panic' command, other side should panic, recover, send an
+	// internal error and close the connection.
 	output, ok = runMysql(t, params, "panic")
 	if ok {
 		t.Fatalf("mysql should have failed: %v", output)
 	}
-	if !strings.Contains(output, "ERROR 2013 (HY000)") ||
-		!strings.Contains(output, "Lost connection to MySQL server during query") {
-		t.Errorf("Unexpected output for 'panic'")
+	if !strings.Contains(output, "ERROR 1815 (HY000)") ||
+		!strings.Contains(output, "(ref ") ||
+		strings.Contains(output, "test panic attack") {
+		t.Errorf("Unexpected output for 'panic': %v", output)
 	}
 	if connCount.Get() != 0 {
 		t.Errorf("Expected ConnCount=0, got %d", connCount.Get())
