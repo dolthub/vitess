@@ -572,6 +572,10 @@ const (
 	// max recursive CTE iterations exceeded
 	ERCTEMaxRecursionDepth = 3636
 
+	// regular expression match exceeded regexp_stack_limit or regexp_time_limit
+	ERRegexpStackOverflow = 3698
+	ERRegexpTimeOut       = 3699
+
 	// server not available
 	ERServerIsntAvailable = 3168
 

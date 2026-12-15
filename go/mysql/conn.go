@@ -1279,6 +1279,19 @@ func (c *Conn) handleNextCommand(ctx context.Context, handler Handler) error {
 		return err
 	}
 
+	// An open cursor's statement is still running on the session, so only commands that don't use the session can
+	// run until the cursor is closed or exhausted.
+	if c.cs != nil && !allowedWithOpenCursor(data[0]) {
+		cmd := data[0]
+		c.recycleReadPacket()
+		log.Errorf("Received command %d from %s with outstanding cursor", cmd, c)
+		if werr := c.writeErrorPacket(ERUnknownComError, SSUnknownComError, "command %d is not allowed while a cursor is open", cmd); werr != nil {
+			log.Errorf("Error writing error packet to %s: %v", c, werr)
+			return werr
+		}
+		return nil
+	}
+
 	switch data[0] {
 	case ComQuit:
 		c.recycleReadPacket()
@@ -1665,6 +1678,7 @@ func (c *Conn) handleNextCommand(ctx context.Context, handler Handler) error {
 					// Query has terminated. Check for an error.
 					err := <-c.cs.done
 					c.closeCursor()
+					raiseCursorPanic(err)
 					if err != nil {
 						if werr := c.writeErrorPacketFromError(err); werr != nil {
 							log.Errorf("Error writing query error to %s: %v", c, werr)
@@ -1805,17 +1819,92 @@ func (c *Conn) writeNumRows(numRows int) (err error) {
 	return nil
 }
 
+// allowedWithOpenCursor reports whether |cmd| can run while a cursor's statement is still running on the session.
+func allowedWithOpenCursor(cmd byte) bool {
+	switch cmd {
+	case ComQuit, ComPing, ComSetOption, ComStmtSendLongData, ComStmtFetch, ComStmtClose, ComStmtReset, ComResetConnection:
+		return true
+	default:
+		return false
+	}
+}
+
+// deepCopyResult returns a copy of |qr| whose row values don't share memory with it. Unlike Result.Copy, it copies
+// the bytes behind each value. A handler can reuse the memory behind a result once its callback returns, but a cursor
+// holds its rows until later fetches.
+func deepCopyResult(qr *sqltypes.Result) *sqltypes.Result {
+	if qr == nil {
+		return nil
+	}
+	out := *qr
+	if qr.Rows == nil {
+		return &out
+	}
+	size := 0
+	for _, row := range qr.Rows {
+		for _, v := range row {
+			size += len(v.Raw())
+		}
+	}
+	buf := make([]byte, 0, size)
+	out.Rows = make([][]sqltypes.Value, len(qr.Rows))
+	for i, row := range qr.Rows {
+		if row == nil {
+			continue
+		}
+		outRow := make([]sqltypes.Value, len(row))
+		for j, v := range row {
+			if v.IsNull() || v.Raw() == nil {
+				outRow[j] = v
+				continue
+			}
+			start := len(buf)
+			buf = append(buf, v.Raw()...)
+			outRow[j] = sqltypes.MakeTrusted(v.Type(), buf[start:len(buf):len(buf)])
+		}
+		out.Rows[i] = outRow
+	}
+	return &out
+}
+
 // discardCursor stops the statement execute goroutine and clears the cursor state, if it exists
 func (c *Conn) discardCursor() {
 	// close cursor if open with unread results
+	var err error
 	if c.cs != nil {
 		select {
 		case c.cs.quit <- errors.New("cancel cursor query"):
-			<-c.cs.done
-		case <-c.cs.done:
+			err = <-c.cs.done
+		case err = <-c.cs.done:
 		}
 	}
 	c.closeCursor()
+	raiseCursorPanic(err)
+}
+
+// cursorPanic is a panic recovered on a server-side cursor's goroutine.
+type cursorPanic struct {
+	value any
+	stack []byte
+}
+
+func (p *cursorPanic) Error() string {
+	return fmt.Sprintf("panic while running query for server-side cursor: %v", p.value)
+}
+
+// PanicStack implements panicStackCarrier.
+func (p *cursorPanic) PanicStack() []byte {
+	return p.stack
+}
+
+// raiseCursorPanic panics with |err| if it is a cursorPanic. Collecting a
+// cursor's result on the connection's goroutine re-raises a panic from the
+// cursor's goroutine there, so it ends the connection like any escaped panic.
+func raiseCursorPanic(err error) {
+	var p *cursorPanic
+	if errors.As(err, &p) {
+		panic(p)
+	}
 }
 
 func (c *Conn) closeCursor() {
@@ -1973,9 +2062,9 @@ func (c *Conn) execPrepareStatement(ctx context.Context, stmtID uint32, cursorTy
 	go func() {
 		var err error
 		defer func() {
-			// pass along error, even if there's a panic
+			// A panic is handed to the connection's goroutine, which raises it again.
 			if r := recover(); r != nil {
-				err = fmt.Errorf("panic while running query for server-side cursor: %v", r)
+				err = &cursorPanic{value: r, stack: panicStack(r)}
 			}
 			close(next)
 			done <- err
@@ -1985,7 +2074,7 @@ func (c *Conn) execPrepareStatement(ctx context.Context, stmtID uint32, cursorTy
 			// block until query results are sent or receive signal to quit
 			var qerr error
 			select {
-			case next <- cursorBatch{result: qr, statusFlags: c.StatusFlags}:
+			case next <- cursorBatch{result: deepCopyResult(qr), statusFlags: c.StatusFlags}:
 			case qerr = <-quit:
 			}
 			return qerr
@@ -1996,7 +2085,7 @@ func (c *Conn) execPrepareStatement(ctx context.Context, stmtID uint32, cursorTy
 	batch, ok := <-next
 	qr := batch.result
 	if !ok {
-		<-done
+		raiseCursorPanic(<-done)
 		if werr := c.writeErrorPacket(ERUnknownError, SSUnknownSQLState, "unknown error: %v", "missing result set"); werr != nil {
 			log.Errorf("Error writing query error to %s: %v", c, werr)
 			return werr
@@ -2006,7 +2095,7 @@ func (c *Conn) execPrepareStatement(ctx context.Context, stmtID uint32, cursorTy
 
 	if len(qr.Fields) == 0 {
 		// DML or something without a result set. We do not open a cursor here.
-		<-done
+		raiseCursorPanic(<-done)
 		return c.writeOKPacket(qr.RowsAffected, qr.InsertID, c.StatusFlags, 0)
 	}
 	// Open the cursor and write the fields.
