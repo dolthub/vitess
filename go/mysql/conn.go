@@ -1678,6 +1678,7 @@ func (c *Conn) handleNextCommand(ctx context.Context, handler Handler) error {
 					// Query has terminated. Check for an error.
 					err := <-c.cs.done
 					c.closeCursor()
+					raiseCursorPanic(err)
 					if err != nil {
 						if werr := c.writeErrorPacketFromError(err); werr != nil {
 							log.Errorf("Error writing query error to %s: %v", c, werr)
@@ -1869,14 +1870,41 @@ func deepCopyResult(qr *sqltypes.Result) *sqltypes.Result {
 // discardCursor stops the statement execute goroutine and clears the cursor state, if it exists
 func (c *Conn) discardCursor() {
 	// close cursor if open with unread results
+	var err error
 	if c.cs != nil {
 		select {
 		case c.cs.quit <- errors.New("cancel cursor query"):
-			<-c.cs.done
-		case <-c.cs.done:
+			err = <-c.cs.done
+		case err = <-c.cs.done:
 		}
 	}
 	c.closeCursor()
+	raiseCursorPanic(err)
+}
+
+// cursorPanic is a panic recovered on a server-side cursor's goroutine.
+type cursorPanic struct {
+	value any
+	stack []byte
+}
+
+func (p *cursorPanic) Error() string {
+	return fmt.Sprintf("panic while running query for server-side cursor: %v", p.value)
+}
+
+// PanicStack implements panicStackCarrier.
+func (p *cursorPanic) PanicStack() []byte {
+	return p.stack
+}
+
+// raiseCursorPanic panics with |err| if it is a cursorPanic. Collecting a
+// cursor's result on the connection's goroutine re-raises a panic from the
+// cursor's goroutine there, so it ends the connection like any escaped panic.
+func raiseCursorPanic(err error) {
+	var p *cursorPanic
+	if errors.As(err, &p) {
+		panic(p)
+	}
 }
 
 func (c *Conn) closeCursor() {
@@ -2034,9 +2062,9 @@ func (c *Conn) execPrepareStatement(ctx context.Context, stmtID uint32, cursorTy
 	go func() {
 		var err error
 		defer func() {
-			// pass along error, even if there's a panic
+			// A panic is handed to the connection's goroutine, which raises it again.
 			if r := recover(); r != nil {
-				err = fmt.Errorf("panic while running query for server-side cursor: %v", r)
+				err = &cursorPanic{value: r, stack: panicStack(r)}
 			}
 			close(next)
 			done <- err
@@ -2057,7 +2085,7 @@ func (c *Conn) execPrepareStatement(ctx context.Context, stmtID uint32, cursorTy
 	batch, ok := <-next
 	qr := batch.result
 	if !ok {
-		<-done
+		raiseCursorPanic(<-done)
 		if werr := c.writeErrorPacket(ERUnknownError, SSUnknownSQLState, "unknown error: %v", "missing result set"); werr != nil {
 			log.Errorf("Error writing query error to %s: %v", c, werr)
 			return werr
@@ -2067,7 +2095,7 @@ func (c *Conn) execPrepareStatement(ctx context.Context, stmtID uint32, cursorTy
 
 	if len(qr.Fields) == 0 {
 		// DML or something without a result set. We do not open a cursor here.
-		<-done
+		raiseCursorPanic(<-done)
 		return c.writeOKPacket(qr.RowsAffected, qr.InsertID, c.StatusFlags, 0)
 	}
 	// Open the cursor and write the fields.
