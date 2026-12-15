@@ -331,7 +331,7 @@ func tryCastStatement(v interface{}) Statement {
 %type <val> set_op intersect_stmt union_except_lhs union_except_rhs
 %type <val> stream_statement insert_statement update_statement delete_statement set_statement trigger_body
 %type <val> create_statement rename_statement drop_statement truncate_statement call_statement
-%type <val> trigger_begin_end_block statement_list_statement case_statement if_statement signal_statement
+%type <val> trigger_begin_end_block statement_list_statement non_select_statement_list_statement function_body_statement case_statement if_statement signal_statement
 %type <val> begin_end_block declare_statement resignal_statement open_statement close_statement fetch_statement
 %type <val> loop_statement leave_statement iterate_statement repeat_statement while_statement return_statement
 %type <val> savepoint_statement rollback_savepoint_statement release_savepoint_statement purge_binary_logs_statement
@@ -1511,7 +1511,7 @@ create_statement:
       },
     }
   }
-| CREATE definer_opt FUNCTION procedure_name '(' func_param_list_opt ')' RETURNS column_type charset_opt collate_opt characteristic_list_opt lexer_old_position special_comment_mode statement_list_statement lexer_position
+| CREATE definer_opt FUNCTION procedure_name '(' func_param_list_opt ')' RETURNS column_type charset_opt collate_opt characteristic_list_opt lexer_old_position special_comment_mode function_body_statement lexer_position
   {
     procName := $4.(ProcedureName)
     funcName := FunctionName{Name: procName.Name, Qualifier: procName.Qualifier}
@@ -3366,7 +3366,28 @@ statement_list_statement:
   {
     $$ = $1.(SelectStatement)
   }
-| insert_statement
+| non_select_statement_list_statement
+
+// function_body_statement matches the body of CREATE FUNCTION without allowing a top-level
+// parenthesized SELECT, which would otherwise introduce shift/reduce conflicts on '(' with
+// optional length specifiers on the RETURNS column_type.
+function_body_statement:
+  base_select_no_cte order_by_opt limit_opt lock_opt into_opt
+  {
+    s := $1.(SelectStatement)
+    s.SetOrderBy($2.(OrderBy))
+    s.SetLimit($3.(*Limit))
+    s.SetLock($4)
+    if err := s.SetInto($5.(*Into)); err != nil {
+      yylex.Error(err.Error())
+      return 1
+    }
+    $$ = s
+  }
+| non_select_statement_list_statement
+
+non_select_statement_list_statement:
+  insert_statement
 | update_statement
 | delete_statement
 | set_statement

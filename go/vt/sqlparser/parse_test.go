@@ -3300,6 +3300,9 @@ var (
 			input:  "create function f1(a int, b int) returns tinyint deterministic return a > b and a != 0",
 			output: "create function f1 (a int, b int) returns tinyint deterministic return a > b and a != 0",
 		}, {
+			input:  "create function f1() returns int(11) select 1",
+			output: "create function f1 () returns int(11) select 1",
+		}, {
 			input:  "CREATE DEFINER=`root`@`localhost` PROCEDURE p2() SELECT RAND()",
 			output: "create definer = `root`@`localhost` procedure p2 () select RAND()",
 		}, {
