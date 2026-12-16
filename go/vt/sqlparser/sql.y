@@ -182,7 +182,7 @@ func tryCastStatement(v interface{}) Statement {
 
 // Stored Procedure Tokens
 %token <bytes> DECLARE CONDITION CURSOR CONTINUE EXIT UNDO HANDLER FOUND SQLWARNING SQLEXCEPTION FETCH OPEN CLOSE
-%token <bytes> LOOP LEAVE ITERATE REPEAT UNTIL WHILE DO RETURN RETURNS
+%token <bytes> LOOP LEAVE ITERATE REPEAT UNTIL WHILE DO RETURN
 
 // Permissions Tokens
 %token <bytes> USER IDENTIFIED ROLE REUSE GRANT GRANTS REVOKE NONE ATTRIBUTE RANDOM PASSWORD INITIAL AUTHENTICATION
@@ -1511,7 +1511,7 @@ create_statement:
       },
     }
   }
-| CREATE definer_opt FUNCTION procedure_name '(' func_param_list_opt ')' RETURNS column_type charset_opt collate_opt characteristic_list_opt lexer_old_position special_comment_mode function_body_statement lexer_position
+| CREATE definer_opt FUNCTION procedure_name '(' func_param_list_opt ')' returns_keyword column_type charset_opt collate_opt characteristic_list_opt lexer_old_position special_comment_mode function_body_statement lexer_position
   {
     procName := $4.(ProcedureName)
     funcName := FunctionName{Name: procName.Name, Qualifier: procName.Qualifier}
@@ -3367,6 +3367,17 @@ statement_list_statement:
     $$ = $1.(SelectStatement)
   }
 | non_select_statement_list_statement
+
+// returns_keyword matches the RETURNS clause of CREATE FUNCTION without making
+// "returns" a global keyword, preserving it as a valid unquoted ID elsewhere.
+returns_keyword:
+  ID
+  {
+    if !strings.EqualFold(string($1), "returns") {
+      yylex.Error("syntax error")
+      return 1
+    }
+  }
 
 // function_body_statement matches the body of CREATE FUNCTION without allowing a top-level
 // parenthesized SELECT, which would otherwise introduce shift/reduce conflicts on '(' with
@@ -12002,7 +12013,6 @@ non_reserved_keyword:
 | RESPECT
 | RESTART
 | RETAIN
-| RETURNS
 | REUSE
 | ROLE
 | ROLLBACK

@@ -3303,6 +3303,12 @@ var (
 			input:  "create function f1() returns int(11) select 1",
 			output: "create function f1 () returns int(11) select 1",
 		}, {
+			input:  "create function returns(returns int) returns int deterministic return returns",
+			output: "create function returns (returns int) returns int deterministic return returns",
+		}, {
+			input:  "select * from returns(1)",
+			output: "select * from returns(1)",
+		}, {
 			input:  "CREATE DEFINER=`root`@`localhost` PROCEDURE p2() SELECT RAND()",
 			output: "create definer = `root`@`localhost` procedure p2 () select RAND()",
 		}, {
@@ -5038,6 +5044,9 @@ var (
 		{
 			input:  "create function f1(a int) returns int reads sql data begin declare x int default 0; set x = a + 1; return x; end",
 			output: "create function f1 (a int) returns int reads sql data begin\ndeclare x int default 0;\nset x = a + 1;\nreturn x;\nend",
+		}, {
+			input:  "create procedure p_returns_cursor() begin declare returns cursor for select 1; open returns; close returns; end",
+			output: "create procedure p_returns_cursor () begin\ndeclare returns cursor for select 1;\nopen returns;\nclose returns;\nend",
 		}, {
 			input:  "create procedure p1 (in v1 int, inout v2 char(2), out v3 datetime) begin select rand() * 10; end",
 			output: "create procedure p1 (in v1 int, inout v2 char(2), out v3 datetime) begin\nselect rand() * 10;\nend",
@@ -9168,6 +9177,9 @@ var (
 	}, {
 		input:  "select * from foo limit -100",
 		output: "syntax error at position 26 near 'limit'",
+	}, {
+		input:  "create function f1() foo int deterministic return 1",
+		output: "syntax error at position 25 near 'foo'",
 	}, {
 		input:  "select * from foo limit 1.0",
 		output: "syntax error at position 28 near '1.0'",

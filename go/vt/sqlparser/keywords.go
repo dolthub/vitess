@@ -526,7 +526,6 @@ var keywords = map[string]int{
 	"restrict":                      RESTRICT,
 	"return":                        RETURN,
 	"returning":                     RETURNING,
-	"returns":                       RETURNS,
 	"reuse":                         REUSE,
 	"revoke":                        REVOKE,
 	"right":                         RIGHT,
