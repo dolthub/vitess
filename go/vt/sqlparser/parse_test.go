@@ -2421,6 +2421,12 @@ var (
 			input:  "show create procedure t",
 			output: "show create procedure t",
 		}, {
+			input:  "show create function f",
+			output: "show create function f",
+		}, {
+			input:  "show create function mydb.f",
+			output: "show create function mydb.f",
+		}, {
 			input:  "show create table t",
 			output: "show create table t",
 		}, {
@@ -3278,6 +3284,30 @@ var (
 			input: "drop procedure if exists p1",
 		}, {
 			input: "drop procedure dbName.p1",
+		}, {
+			input: "drop function f1",
+		}, {
+			input: "drop function if exists f1",
+		}, {
+			input: "drop function dbName.f1",
+		}, {
+			input:  "CREATE DEFINER=`root`@`localhost` FUNCTION f2() RETURNS INT DETERMINISTIC RETURN 1",
+			output: "create definer = `root`@`localhost` function f2 () returns INT deterministic return 1",
+		}, {
+			input:  "create function mydb.f1(x int, y varchar(20) charset utf8mb4 collate utf8mb4_0900_ai_ci) returns varchar(50) charset utf8mb4 deterministic return concat(y, x)",
+			output: "create function mydb.f1 (x int, y varchar(20) character set utf8mb4 collate utf8mb4_0900_ai_ci) returns varchar(50) character set utf8mb4 deterministic return concat(y, x)",
+		}, {
+			input:  "create function f1(a int, b int) returns tinyint deterministic return a > b and a != 0",
+			output: "create function f1 (a int, b int) returns tinyint deterministic return a > b and a != 0",
+		}, {
+			input:  "create function f1() returns int(11) select 1",
+			output: "create function f1 () returns int(11) select 1",
+		}, {
+			input:  "create function returns(returns int) returns int deterministic return returns",
+			output: "create function returns (returns int) returns int deterministic return returns",
+		}, {
+			input:  "select * from returns(1)",
+			output: "select * from returns(1)",
 		}, {
 			input:  "CREATE DEFINER=`root`@`localhost` PROCEDURE p2() SELECT RAND()",
 			output: "create definer = `root`@`localhost` procedure p2 () select RAND()",
@@ -5012,6 +5042,12 @@ var (
 	// Multi-statement bodies do not follow this expectation, hence they are excluded from TestParseNextValid.
 	validMultiStatementSql = []parseTest{
 		{
+			input:  "create function f1(a int) returns int reads sql data begin declare x int default 0; set x = a + 1; return x; end",
+			output: "create function f1 (a int) returns int reads sql data begin\ndeclare x int default 0;\nset x = a + 1;\nreturn x;\nend",
+		}, {
+			input:  "create procedure p_returns_cursor() begin declare returns cursor for select 1; open returns; close returns; end",
+			output: "create procedure p_returns_cursor () begin\ndeclare returns cursor for select 1;\nopen returns;\nclose returns;\nend",
+		}, {
 			input:  "create procedure p1 (in v1 int, inout v2 char(2), out v3 datetime) begin select rand() * 10; end",
 			output: "create procedure p1 (in v1 int, inout v2 char(2), out v3 datetime) begin\nselect rand() * 10;\nend",
 		}, {
@@ -6098,6 +6134,18 @@ end`,
 		{
 			query: "create procedure p1 (in v1 int, inout v2 char(2), out v3 datetime) begin select rand() * 10; end",
 			sel:   "begin select rand() * 10; end",
+		},
+		{
+			query: "create function f1() returns int language sql deterministic sql security invoker return 1+1",
+			sel:   "return 1+1",
+		},
+		{
+			query: "create function f1(a int, b int) returns int deterministic begin declare c int; set c = a + b; return c; end",
+			sel:   "begin declare c int; set c = a + b; return c; end",
+		},
+		{
+			query: "create function f1(a int) returns int deterministic comment 'my comment' return a + 1",
+			sel:   "return a + 1",
 		},
 		{
 			query: `/*!50400 create procedure p1(n double, m double)
@@ -9129,6 +9177,9 @@ var (
 	}, {
 		input:  "select * from foo limit -100",
 		output: "syntax error at position 26 near 'limit'",
+	}, {
+		input:  "create function f1() foo int deterministic return 1",
+		output: "syntax error at position 25 near 'foo'",
 	}, {
 		input:  "select * from foo limit 1.0",
 		output: "syntax error at position 28 near '1.0'",

@@ -63,6 +63,7 @@ type Tokenizer struct {
 	nesting              int
 	bufPos               int
 	bufSize              int
+	bufRefills           int
 	specialCommentEndPos int
 	posVarIndex          int
 	Position             int
@@ -756,6 +757,7 @@ func (tkn *Tokenizer) scanString(delim uint16, typ int) (int, []byte) {
 	}
 
 	// mysql strings get auto concatenated, so see if the next token is a string and scan it if so
+	savedLastChar, savedPos, savedBufPos, savedBufRefills := tkn.lastChar, tkn.Position, tkn.bufPos, tkn.bufRefills
 	tkn.skipBlank()
 	if contains(tkn.stringLiteralQuotes, tkn.lastChar) == tkn.lastChar {
 		delim := tkn.lastChar
@@ -766,6 +768,11 @@ func (tkn *Tokenizer) scanString(delim uint16, typ int) (int, []byte) {
 		} else {
 			return LEX_ERROR, buffer.Bytes()
 		}
+	}
+	if tkn.bufRefills == savedBufRefills {
+		tkn.lastChar = savedLastChar
+		tkn.Position = savedPos
+		tkn.bufPos = savedBufPos
 	}
 
 	return typ, buffer.Bytes()
@@ -922,6 +929,7 @@ func (tkn *Tokenizer) next() {
 		// Try and refill the buffer
 		var err error
 		tkn.bufPos = 0
+		tkn.bufRefills++
 		if tkn.bufSize, err = tkn.InStream.Read(tkn.buf); err != io.EOF && err != nil {
 			tkn.LastError = err
 		}

@@ -331,7 +331,7 @@ func tryCastStatement(v interface{}) Statement {
 %type <val> set_op intersect_stmt union_except_lhs union_except_rhs
 %type <val> stream_statement insert_statement update_statement delete_statement set_statement trigger_body
 %type <val> create_statement rename_statement drop_statement truncate_statement call_statement
-%type <val> trigger_begin_end_block statement_list_statement case_statement if_statement signal_statement
+%type <val> trigger_begin_end_block statement_list_statement non_select_statement_list_statement function_body_statement case_statement if_statement signal_statement
 %type <val> begin_end_block declare_statement resignal_statement open_statement close_statement fetch_statement
 %type <val> loop_statement leave_statement iterate_statement repeat_statement while_statement return_statement
 %type <val> savepoint_statement rollback_savepoint_statement release_savepoint_statement purge_binary_logs_statement
@@ -508,6 +508,8 @@ func tryCastStatement(v interface{}) Statement {
 %type <val> call_param_list_opt
 %type <val> proc_param_list_opt proc_param_list
 %type <val> proc_param
+%type <val> func_param_list_opt func_param_list
+%type <val> func_param
 %type <val> characteristic_list_opt characteristic_list
 %type <val> characteristic
 %type <val> fields_opt
@@ -1509,6 +1511,33 @@ create_statement:
       },
     }
   }
+| CREATE definer_opt FUNCTION procedure_name '(' func_param_list_opt ')' returns_keyword column_type charset_opt collate_opt characteristic_list_opt lexer_old_position special_comment_mode function_body_statement lexer_position
+  {
+    procName := $4.(ProcedureName)
+    funcName := FunctionName{Name: procName.Name, Qualifier: procName.Qualifier}
+    retType := $9.(ColumnType)
+    retType.Charset = $10.(string)
+    retType.Collate = $11.(string)
+    $$ = &DDL{
+      Action: CreateStr,
+      FunctionSpec: &FunctionSpec{
+        FuncName: funcName,
+        Definer: $2.(string),
+        Params: $6.([]FunctionParam),
+        ReturnType: retType,
+        Characteristics: $12.([]Characteristic),
+        Body: tryCastStatement($15),
+      },
+      SpecialCommentMode: $14.(bool),
+      SubStatementPositionStart: $13.(int),
+      SubStatementPositionEnd: $16.(int) - 1,
+      Auth: AuthInformation{
+        AuthType: AuthType_CREATE_ROUTINE,
+        TargetType: AuthTargetType_DatabaseIdentifiers,
+        TargetNames: []string{funcName.Qualifier.String()},
+      },
+    }
+  }
 | CREATE USER not_exists_opt account_with_auth_list default_role_opt tls_options account_limits pass_lock_options user_comment_attribute
   {
     var notExists bool
@@ -2405,6 +2434,34 @@ proc_param:
     $$ = ProcedureParam{Direction: ProcedureParamDirection_Out, Name: $2.(ColIdent).String(), Type: $3.(ColumnType)}
   }
 
+func_param_list_opt:
+  {
+    $$ = []FunctionParam(nil)
+  }
+| func_param_list
+  {
+    $$ = $1.([]FunctionParam)
+  }
+
+func_param_list:
+  func_param
+  {
+    $$ = []FunctionParam{$1.(FunctionParam)}
+  }
+| func_param_list ',' func_param
+  {
+    $$ = append($$.([]FunctionParam), $3.(FunctionParam))
+  }
+
+func_param:
+  sql_id column_type charset_opt collate_opt
+  {
+    ct := $2.(ColumnType)
+    ct.Charset = $3.(string)
+    ct.Collate = $4.(string)
+    $$ = FunctionParam{Name: $1.(ColIdent).String(), Type: ct}
+  }
+
 characteristic_list_opt:
   {
     $$ = []Characteristic(nil)
@@ -3135,7 +3192,7 @@ iterate_statement:
   }
 
 return_statement:
-  RETURN value_expression
+  RETURN expression
   {
     $$ = &Return{Expr: tryCastExpr($2)}
   }
@@ -3309,7 +3366,39 @@ statement_list_statement:
   {
     $$ = $1.(SelectStatement)
   }
-| insert_statement
+| non_select_statement_list_statement
+
+// returns_keyword matches the RETURNS clause of CREATE FUNCTION without making
+// "returns" a global keyword, preserving it as a valid unquoted ID elsewhere.
+returns_keyword:
+  ID
+  {
+    if !strings.EqualFold(string($1), "returns") {
+      yylex.Error("syntax error")
+      return 1
+    }
+  }
+
+// function_body_statement matches the body of CREATE FUNCTION without allowing a top-level
+// parenthesized SELECT, which would otherwise introduce shift/reduce conflicts on '(' with
+// optional length specifiers on the RETURNS column_type.
+function_body_statement:
+  base_select_no_cte order_by_opt limit_opt lock_opt into_opt
+  {
+    s := $1.(SelectStatement)
+    s.SetOrderBy($2.(OrderBy))
+    s.SetLimit($3.(*Limit))
+    s.SetLock($4)
+    if err := s.SetInto($5.(*Into)); err != nil {
+      yylex.Error(err.Error())
+      return 1
+    }
+    $$ = s
+  }
+| non_select_statement_list_statement
+
+non_select_statement_list_statement:
+  insert_statement
 | update_statement
 | delete_statement
 | set_statement
@@ -6970,6 +7059,27 @@ drop_statement:
       },
     }
   }
+| DROP FUNCTION exists_opt procedure_name
+  {
+    var exists bool
+    if $3.(int) != 0 {
+      exists = true
+    }
+    procName := $4.(ProcedureName)
+    funcName := FunctionName{Name: procName.Name, Qualifier: procName.Qualifier}
+    $$ = &DDL{
+      Action: DropStr,
+      FunctionSpec: &FunctionSpec{
+        FuncName: funcName,
+      },
+      IfExists: exists,
+      Auth: AuthInformation{
+        AuthType: AuthType_ALTER_ROUTINE,
+        TargetType: AuthTargetType_DatabaseIdentifiers,
+        TargetNames: []string{funcName.Qualifier.String()},
+      },
+    }
+  }
 | DROP USER exists_opt account_name_list
   {
     var exists bool
@@ -7241,6 +7351,19 @@ show_statement:
       Table: $4.(TableName),
       Auth: AuthInformation{
         AuthType: AuthType_SHOW_CREATE_PROCEDURE,
+        TargetType: AuthTargetType_Ignore,
+        TargetNames: []string{tableName.DbQualifier.String()},
+      },
+    }
+  }
+| SHOW CREATE FUNCTION table_name
+  {
+    tableName := $4.(TableName)
+    $$ = &Show{
+      Type: CreateFunctionStr,
+      Table: $4.(TableName),
+      Auth: AuthInformation{
+        AuthType: AuthType_SHOW_CREATE_FUNCTION,
         TargetType: AuthTargetType_Ignore,
         TargetNames: []string{tableName.DbQualifier.String()},
       },

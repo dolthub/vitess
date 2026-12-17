@@ -90,6 +90,7 @@ const (
 	AuthType_REVOKE_ROLE           = "REVOKE_ROLE"
 	AuthType_SELECT                = "SELECT"
 	AuthType_SHOW                  = "SHOW"
+	AuthType_SHOW_CREATE_FUNCTION  = "SHOW_CREATE_FUNCTION"
 	AuthType_SHOW_CREATE_PROCEDURE = "SHOW_CREATE_PROCEDURE"
 	AuthType_SUPER                 = "SUPER"
 	AuthType_TRIGGER               = "TRIGGER"

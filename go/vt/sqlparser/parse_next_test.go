@@ -21,6 +21,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -191,5 +192,34 @@ func TestParseStrictErr(t *testing.T) {
 	}
 	if got := String(tree); got != want[1] {
 		t.Fatalf("ParseNext(%q) = %q, want %q", input, got, want)
+	}
+}
+
+func TestParseNextOneByteReader(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{
+			input: "SELECT 'x' alias",
+			want:  "select 'x' alias",
+		},
+		{
+			input: "SELECT 'x' 'y' alias",
+			want:  "select 'xy' alias",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.input, func(t *testing.T) {
+			tokens := NewTokenizer(iotest.OneByteReader(strings.NewReader(test.input)))
+			tree, err := ParseNext(tokens)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, String(tree))
+
+			tree, err = ParseNext(tokens)
+			assert.Equal(t, io.EOF, err)
+			assert.Nil(t, tree)
+		})
 	}
 }
