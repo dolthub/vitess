@@ -24984,19 +24984,19 @@ yydefault:
 		yyDollar = yyS[yypt-2 : yypt+1]
 //line sql.y:10328
 		{
-			yyVAL.val = NewStrVal(yyDollar[2].bytes)
+			yyVAL.val = NewDateVal(yyDollar[2].bytes)
 		}
 	case 1764:
 		yyDollar = yyS[yypt-2 : yypt+1]
 //line sql.y:10332
 		{
-			yyVAL.val = NewStrVal(yyDollar[2].bytes)
+			yyVAL.val = NewTimeVal(yyDollar[2].bytes)
 		}
 	case 1765:
 		yyDollar = yyS[yypt-2 : yypt+1]
 //line sql.y:10336
 		{
-			yyVAL.val = NewStrVal(yyDollar[2].bytes)
+			yyVAL.val = NewTimestampVal(yyDollar[2].bytes)
 		}
 	case 1766:
 		yyDollar = yyS[yypt-1 : yypt+1]
