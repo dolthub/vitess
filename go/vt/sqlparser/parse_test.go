@@ -41,6 +41,18 @@ type parseTest struct {
 var (
 	validSQL = []parseTest{
 		{
+			input:  "UPDATE umlaut.example SET häufigkeit = 1",
+			output: "update umlaut.example set häufigkeit = 1",
+		},
+		{
+			input:  "select größe, 名前 from tëst where ñame = 'ä'",
+			output: "select `größe`, `名前` from `tëst` where `ñame` = 'ä'",
+		},
+		{
+			input:  "create table häufigkeit (äb int, b€ int)",
+			output: "create table `häufigkeit` (\n\t`äb` int,\n\t`b€` int\n)",
+		},
+		{
 			input:  "SHOW FULL TABLES FROM versioning;",
 			output: "show full tables from versioning",
 		},
@@ -8956,6 +8968,10 @@ var (
 		output       string
 		excludeMulti bool // Don't use in the ParseNext multi-statement parsing tests.
 	}{{
+		// MySQL requires characters above U+FFFF in identifiers to be quoted.
+		input:  "select 😀 from t",
+		output: "syntax error at position 9 near '\xf0'",
+	}, {
 		input:  "SET @foo = `o` `ne`;",
 		output: "syntax error at position 20 near 'ne'",
 	}, {
