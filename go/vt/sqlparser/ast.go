@@ -6277,6 +6277,9 @@ const (
 	HexVal
 	ValArg
 	BitVal
+	DateVal
+	TimeVal
+	TimestampVal
 )
 
 // SQLVal represents a single value.
@@ -6315,9 +6318,20 @@ func NewBitVal(in []byte) *SQLVal {
 	return &SQLVal{Type: BitVal, Val: in}
 }
 
-// TODO: implement a NewDateVal()
-// TODO: implement a NewTimeVal()
-// TODO: implement a NewTimestampVal()
+// NewDateVal builds a new DateVal containing a DATE literal.
+func NewDateVal(in []byte) *SQLVal {
+	return &SQLVal{Type: DateVal, Val: in}
+}
+
+// NewTimeVal builds a new TimeVal containing a TIME literal.
+func NewTimeVal(in []byte) *SQLVal {
+	return &SQLVal{Type: TimeVal, Val: in}
+}
+
+// NewTimestampVal builds a new TimestampVal containing a TIMESTAMP literal.
+func NewTimestampVal(in []byte) *SQLVal {
+	return &SQLVal{Type: TimestampVal, Val: in}
+}
 
 // NewValArg builds a new ValArg.
 func NewValArg(in []byte) *SQLVal {
@@ -6335,6 +6349,15 @@ func (node *SQLVal) Format(buf *TrackedBuffer) {
 		buf.Myprintf("X'%s'", []byte(node.Val))
 	case BitVal:
 		buf.Myprintf("B'%s'", []byte(node.Val))
+	case DateVal:
+		buf.WriteString("date ")
+		sqltypes.MakeTrusted(sqltypes.VarBinary, node.Val).EncodeSQL(buf)
+	case TimeVal:
+		buf.WriteString("time ")
+		sqltypes.MakeTrusted(sqltypes.VarBinary, node.Val).EncodeSQL(buf)
+	case TimestampVal:
+		buf.WriteString("timestamp ")
+		sqltypes.MakeTrusted(sqltypes.VarBinary, node.Val).EncodeSQL(buf)
 	case ValArg:
 		buf.WriteArg(string(node.Val))
 	default:
