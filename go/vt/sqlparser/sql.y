@@ -10326,15 +10326,15 @@ value:
   }
 | DATE STRING
   {
-    $$ = NewStrVal($2)
+    $$ = NewDateVal($2)
   }
 | TIME STRING
   {
-    $$ = NewStrVal($2)
+    $$ = NewTimeVal($2)
   }
 | TIMESTAMP STRING
   {
-    $$ = NewStrVal($2)
+    $$ = NewTimestampVal($2)
   }
 | HEX
   {
