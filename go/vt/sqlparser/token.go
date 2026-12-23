@@ -82,6 +82,10 @@ type Tokenizer struct {
 	SkipSpecialComments  bool
 	AllowComments        bool
 	PipesAsConcat        bool
+
+	// dashPending is set when the second '-' of a "--" that does not start a comment has been consumed but not
+	// returned.
+	dashPending bool
 }
 
 var defaultIdQuotes = map[uint16]struct{}{backtickQuote: {}}
@@ -246,6 +250,11 @@ func (tkn *Tokenizer) Scan() (int, []byte) {
 		tkn.next()
 	}
 
+	if tkn.dashPending {
+		tkn.dashPending = false
+		return tkn.scanAfterDash()
+	}
+
 	tkn.skipBlank()
 	switch ch := tkn.lastChar; {
 	case isLetter(ch):
@@ -371,19 +380,7 @@ func (tkn *Tokenizer) Scan() (int, []byte) {
 		case '#':
 			return tkn.scanCommentType1("#")
 		case '-':
-			switch tkn.lastChar {
-			case '-':
-				tkn.next()
-				return tkn.scanCommentType1("--")
-			case '>':
-				tkn.next()
-				if tkn.lastChar == '>' {
-					tkn.next()
-					return JSON_UNQUOTE_EXTRACT_OP, nil
-				}
-				return JSON_EXTRACT_OP, nil
-			}
-			return int(ch), nil
+			return tkn.scanAfterDash()
 		case '<':
 			switch tkn.lastChar {
 			case '>':
@@ -782,6 +779,28 @@ func (tkn *Tokenizer) scanString(delim uint16, typ int) (int, []byte) {
 // (% or _) whose escape backslash must be kept in string literals.
 func isPatternWildcard(ch uint16) bool {
 	return ch == '%' || ch == '_'
+}
+
+// scanAfterDash scans the token that starts with a '-' that was just consumed. Like MySQL, it treats "--" as the start
+// of a comment only when a whitespace or control character, or the end of input, follows it. Otherwise "--" is two
+// minus signs, as in 5--1.
+func (tkn *Tokenizer) scanAfterDash() (int, []byte) {
+	switch tkn.lastChar {
+	case '-':
+		tkn.next()
+		if tkn.lastChar <= ' ' || tkn.lastChar == 0x7f || tkn.lastChar == eofChar {
+			return tkn.scanCommentType1("--")
+		}
+		tkn.dashPending = true
+	case '>':
+		tkn.next()
+		if tkn.lastChar == '>' {
+			tkn.next()
+			return JSON_UNQUOTE_EXTRACT_OP, nil
+		}
+		return JSON_EXTRACT_OP, nil
+	}
+	return '-', nil
 }
 
 func (tkn *Tokenizer) scanCommentType1(prefix string) (int, []byte) {

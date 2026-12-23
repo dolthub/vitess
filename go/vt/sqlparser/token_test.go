@@ -182,6 +182,14 @@ func TestSplitStatement(t *testing.T) {
 		in:  "-- select * from table",
 		sql: "-- select * from table",
 	}, {
+		in:  "select 1 -- ;\nfrom t; select 2;",
+		sql: "select 1 -- ;\nfrom t",
+		rem: " select 2;",
+	}, {
+		in:  "select 5--1; select 2;",
+		sql: "select 5--1",
+		rem: " select 2;",
+	}, {
 		in:  " ",
 		sql: " ",
 	}, {
@@ -203,5 +211,33 @@ func TestSplitStatement(t *testing.T) {
 		if tcase.rem != rem {
 			t.Errorf("EndOfStatementPosition(%s) got remainder \"%s\" want \"%s\"", tcase.in, rem, tcase.rem)
 		}
+	}
+}
+
+func TestDashDashComment(t *testing.T) {
+	testcases := []struct {
+		in     string
+		tokens []int
+	}{
+		{in: "1 --", tokens: []int{INTEGRAL, COMMENT}},
+		{in: "1 --\n2", tokens: []int{INTEGRAL, COMMENT, INTEGRAL}},
+		{in: "1 -- x", tokens: []int{INTEGRAL, COMMENT}},
+		{in: "1 --\tx", tokens: []int{INTEGRAL, COMMENT}},
+		{in: "1--1", tokens: []int{INTEGRAL, '-', '-', INTEGRAL}},
+		{in: "1---1", tokens: []int{INTEGRAL, '-', '-', '-', INTEGRAL}},
+		{in: "a-->'$.b'", tokens: []int{ID, '-', JSON_EXTRACT_OP, STRING}},
+	}
+	for _, tcase := range testcases {
+		t.Run(tcase.in, func(t *testing.T) {
+			tkn := NewStringTokenizer(tcase.in)
+			tkn.AllowComments = true
+			var tokens []int
+			for id, _ := tkn.Scan(); id != 0; id, _ = tkn.Scan() {
+				tokens = append(tokens, id)
+			}
+			if fmt.Sprint(tokens) != fmt.Sprint(tcase.tokens) {
+				t.Errorf("got %v, want %v", tokens, tcase.tokens)
+			}
+		})
 	}
 }

@@ -339,8 +339,23 @@ var (
 			input:  "select 1 from t # aa\n",
 			output: "select 1 from t",
 		}, {
-			input:  "select 1 --aa\nfrom t",
+			input:  "select 1 --\taa\nfrom t",
 			output: "select 1 from t",
+		}, {
+			input:  "select 1 --\nfrom t",
+			output: "select 1 from t",
+		}, {
+			input:  "select 1 --aa\nfrom t",
+			output: "select 1 - -aa from t",
+		}, {
+			input:  "select 5--1 from t",
+			output: "select 5 - -1 from t",
+		}, {
+			input:  "select 5---1 from t",
+			output: "select 5 - 1 from t",
+		}, {
+			input:  "update acct set bal = 5--1 where id = 1",
+			output: "update acct set bal = 5 - -1 where id = 1",
 		}, {
 			input:  "select 1 #aa\nfrom t",
 			output: "select 1 from t",
@@ -5832,7 +5847,7 @@ func TestParseOne(t *testing.T) {
 // Skipped tests for queries where the select expression can't accurately be captured because of comments
 func TestBrokenCommentSelection(t *testing.T) {
 	testcases := []parseTest{{
-		input:  "select 1 --aa\nfrom t",
+		input:  "select 1 -- aa\nfrom t",
 		output: "select 1 from t",
 	}, {
 		input:  "select 1 #aa\nfrom t",
