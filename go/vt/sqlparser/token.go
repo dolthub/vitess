@@ -257,7 +257,7 @@ func (tkn *Tokenizer) Scan() (int, []byte) {
 
 	tkn.skipBlank()
 	switch ch := tkn.lastChar; {
-	case isLetter(ch):
+	case isLetter(ch) || isNonASCIIIdentifierByte(ch):
 		tkn.next()
 		if ch == 'X' || ch == 'x' {
 			if tkn.lastChar == '\'' {
@@ -463,7 +463,7 @@ func (tkn *Tokenizer) scanIdentifier(firstByte byte, isDbSystemVariable bool) (i
 		buffer.WriteByte(byte(tkn.lastChar))
 		tkn.next()
 	}
-	for isLetter(tkn.lastChar) || isDigit(tkn.lastChar) || (isDbSystemVariable && isCarat(tkn.lastChar)) {
+	for isLetter(tkn.lastChar) || isNonASCIIIdentifierByte(tkn.lastChar) || isDigit(tkn.lastChar) || (isDbSystemVariable && isCarat(tkn.lastChar)) {
 		buffer.WriteByte(byte(tkn.lastChar))
 		tkn.next()
 	}
@@ -988,6 +988,13 @@ func (tkn *Tokenizer) reset() {
 
 func isLetter(ch uint16) bool {
 	return 'a' <= ch && ch <= 'z' || 'A' <= ch && ch <= 'Z' || ch == '_'
+}
+
+// isNonASCIIIdentifierByte returns whether |ch| is a byte of a UTF-8 encoded character that MySQL allows in unquoted
+// identifiers, U+0080 through U+FFFF. Those characters encode as two or three bytes, all of them 0x80 through 0xEF.
+// Characters above U+FFFF start with a byte of 0xF0 or more, so they still need quoting.
+func isNonASCIIIdentifierByte(ch uint16) bool {
+	return 0x80 <= ch && ch < 0xF0
 }
 
 func isCarat(ch uint16) bool {
