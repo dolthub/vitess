@@ -1009,7 +1009,7 @@ func (c *Conn) writeOKPacket(affectedRows, lastInsertID uint64, flags uint16, wa
 	return c.writeEphemeralPacket()
 }
 
-// writeOKPacket writes an OK packet with info string.
+// writeOKPacketWithInfo writes an OK packet with info string, as a length-encoded string.
 // Server -> Client.
 // This method returns a generic error, not a SQLError.
 func (c *Conn) writeOKPacketWithInfo(affectedRows, lastInsertID uint64, flags uint16, warnings uint16, info string) error {
@@ -1018,8 +1018,7 @@ func (c *Conn) writeOKPacketWithInfo(affectedRows, lastInsertID uint64, flags ui
 		lenEncIntSize(lastInsertID) +
 		2 + // flags
 		2 + // warnings
-		1 + // 1 byte before info string
-		lenEOFString(info)
+		lenEncStringSize(info)
 	data := c.startEphemeralPacket(length)
 	pos := 0
 	pos = writeByte(data, pos, OKPacket)
@@ -1027,8 +1026,7 @@ func (c *Conn) writeOKPacketWithInfo(affectedRows, lastInsertID uint64, flags ui
 	pos = writeLenEncInt(data, pos, lastInsertID)
 	pos = writeUint16(data, pos, flags)
 	pos = writeUint16(data, pos, warnings)
-	pos = writeByte(data, pos, '#')
-	pos = writeEOFString(data, pos, info)
+	_ = writeLenEncString(data, pos, info)
 
 	return c.writeEphemeralPacket()
 }

@@ -252,6 +252,26 @@ func TestBasicPackets(t *testing.T) {
 		t.Errorf("parseOKPacket returned unexpected data: %v %v %v %v %v", affectedRows, lastInsertID, statusFlags, warnings, err)
 	}
 
+	// Write OK packets with an info string, read them, compare. The last one needs a multi-byte length prefix.
+	for _, info := range []string{"Statement prepared", "Rows matched: 1  Changed: 1  Warnings: 0", strings.Repeat("a", 300)} {
+		if err := sConn.writeOKPacketWithInfo(12, 34, 56, 78, info); err != nil {
+			t.Fatalf("writeOKPacketWithInfo failed: %v", err)
+		}
+		data, err = cConn.ReadPacket(context.Background())
+		if err != nil || len(data) == 0 || data[0] != OKPacket {
+			t.Fatalf("cConn.ReadPacket - OKPacket with info failed: %v %v", data, err)
+		}
+		affectedRows, lastInsertID, statusFlags, warnings, err = parseOKPacket(data)
+		if err != nil || affectedRows != 12 || lastInsertID != 34 || statusFlags != 56 || warnings != 78 {
+			t.Errorf("parseOKPacket returned unexpected data: %v %v %v %v %v", affectedRows, lastInsertID, statusFlags, warnings, err)
+		}
+		// The info string follows the header, two 1-byte integers, the status flags and the warnings.
+		gotInfo, pos, ok := readLenEncString(data, 7)
+		if !ok || gotInfo != info || pos != len(data) {
+			t.Errorf("unexpected info string: got %q (ok=%v, pos=%d of %d), want %q", gotInfo, ok, pos, len(data), info)
+		}
+	}
+
 	// Write OK packet with EOF header, read it, compare.
 	if err := sConn.writeOKPacketWithEOFHeader(12, 34, 56, 78); err != nil {
 		t.Fatalf("writeOKPacketWithEOFHeader failed: %v", err)
