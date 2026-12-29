@@ -4526,19 +4526,31 @@ func (node *Begin) Format(buf *TrackedBuffer) {
 }
 
 // Commit represents a Commit statement.
-type Commit struct{}
+type Commit struct {
+	// Chain is true for AND CHAIN, which starts a new transaction with the same characteristics.
+	Chain bool
+}
 
 // Format formats the node.
 func (node *Commit) Format(buf *TrackedBuffer) {
 	buf.WriteString("commit")
+	if node.Chain {
+		buf.WriteString(" and chain")
+	}
 }
 
 // Rollback represents a Rollback statement.
-type Rollback struct{}
+type Rollback struct {
+	// Chain is true for AND CHAIN, which starts a new transaction with the same characteristics.
+	Chain bool
+}
 
 // Format formats the node.
 func (node *Rollback) Format(buf *TrackedBuffer) {
 	buf.WriteString("rollback")
+	if node.Chain {
+		buf.WriteString(" and chain")
+	}
 }
 
 // FlushOption is used for trailing options for flush statement
