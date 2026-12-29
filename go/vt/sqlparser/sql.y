@@ -359,8 +359,9 @@ func tryCastStatement(v interface{}) Statement {
 %type <val> alter_table_statement_list
 %type <val> analyze_statement analyze_opt show_statement use_statement prepare_statement execute_statement deallocate_statement
 %type <val> describe_statement explain_statement explainable_statement
+%type <val> chain_opt
 %type <val> begin_statement commit_statement rollback_statement start_transaction_statement load_statement
-%type <bytes> work_opt no_opt chain_opt release_opt index_name_opt no_first_last yes_no
+%type <bytes> work_opt no_opt release_opt index_name_opt no_first_last yes_no
 %type <val> comment_opt comment_list
 %type <val> distinct_opt union_op intersect_op except_op insert_or_replace
 %type <val> match_option format_opt plan_opt trim_direction
@@ -7947,11 +7948,15 @@ no_opt:
 
 chain_opt:
   {
-    $$ = []byte(nil)
+    $$ = false
   }
-| AND no_opt CHAIN
+| AND CHAIN
   {
-    $$ = []byte(nil)
+    $$ = true
+  }
+| AND NO CHAIN
+  {
+    $$ = false
   }
 
 release_opt:
@@ -7966,13 +7971,13 @@ release_opt:
 commit_statement:
   COMMIT work_opt chain_opt release_opt
   {
-    $$ = &Commit{}
+    $$ = &Commit{Chain: $3.(bool)}
   }
 
 rollback_statement:
   ROLLBACK work_opt chain_opt release_opt
   {
-    $$ = &Rollback{}
+    $$ = &Rollback{Chain: $3.(bool)}
   }
 
 savepoint_statement:
