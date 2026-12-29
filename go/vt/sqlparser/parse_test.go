@@ -1581,8 +1581,13 @@ var (
 			input:  "rollback work",
 			output: "rollback",
 		}, {
-			input:  "rollback work and chain",
+			input: "rollback and chain",
+		}, {
+			input:  "rollback and no chain",
 			output: "rollback",
+		}, {
+			input:  "rollback work and chain",
+			output: "rollback and chain",
 		}, {
 			input:  "rollback work and no chain",
 			output: "rollback",
@@ -1594,10 +1599,10 @@ var (
 			output: "rollback",
 		}, {
 			input:  "rollback work and chain release",
-			output: "rollback",
+			output: "rollback and chain",
 		}, {
 			input:  "rollback work and chain no release",
-			output: "rollback",
+			output: "rollback and chain",
 		}, {
 			input:  "rollback work and no chain release",
 			output: "rollback",
@@ -3109,8 +3114,13 @@ var (
 			input:  "commit work",
 			output: "commit",
 		}, {
-			input:  "commit work and chain",
+			input: "commit and chain",
+		}, {
+			input:  "commit and no chain",
 			output: "commit",
+		}, {
+			input:  "commit work and chain",
+			output: "commit and chain",
 		}, {
 			input:  "commit work and no chain",
 			output: "commit",
@@ -3122,10 +3132,10 @@ var (
 			output: "commit",
 		}, {
 			input:  "commit work and chain release",
-			output: "commit",
+			output: "commit and chain",
 		}, {
 			input:  "commit work and chain no release",
-			output: "commit",
+			output: "commit and chain",
 		}, {
 			input:  "commit work and no chain release",
 			output: "commit",
